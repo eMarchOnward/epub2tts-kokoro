@@ -4,6 +4,8 @@
 #                       word = respelling     plain-text "sounds like" substitution
 #
 # Matching is case-insensitive and whole-word; multi-word phrases work too.
+# Anything after a # is a comment. The dictionary sees the text after the automatic
+# clean-up, so abbreviations like Mr., Dr. and e.g. are already spelled out.
 # Use --phonemes "some text" (or Show Phonemes in the GUI's Sandbox) to see what the
 # engine currently says, then copy and fix the phonemes here.
 # Stress marks: ˈ before the main stressed syllable, ˌ before a secondary one.
@@ -14,9 +16,6 @@ coelacanth = /sˈilə kænθ/
 Kokoro = /kˈOkəɹO/
 Nguyen = win
 
-# Abbreviations: espeak keeps the full stop in "Mr.", which the onnx engine
-# pauses on as if the sentence had ended
-Mr. = Mister
-Mrs. = Missus
-Dr. = Doctor
-St. = Saint
+# Respellings are often the easiest fix, and work with every voice and language
+Hermione = her my oh nee
+Phanerozoic = fanner uh zoh ik

@@ -106,6 +106,7 @@ Use `--provider` to pick an ONNX Runtime execution provider (e.g. `DmlExecutionP
 
 - Set the Inputs and Outputs dirs in **Settings**.
 - Drop an EPUB on the window (or use **Extract EPUB…**) to extract it into `Inputs/<Title - Author>/` as one `.txt` per chapter, plus `cover.png` and `book.json`. Delete or edit chapter files before converting.
+- Click **Help** (or press F1) for a full guide, including how to write a pronunciation dictionary.
 - Use the **Sandbox** tab to try settings on a short text; samples go to `Outputs/samples` named after the settings.
 - Select `.txt`/`.md` files or book folders in the **Inputs** tab and click **Convert Selected**. `#` headings become chapters; Markdown syntax is stripped.
 - **Output** can be an M4B audiobook with chapters, one `.m4a` per chapter, or a single `.m4a`.

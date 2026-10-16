@@ -394,10 +394,10 @@ _DICT_LINE = re.compile(r"^(.+?)\s*=\s*(.+)$")
 
 
 def load_dictionary(path: str) -> dict[str, str]:
-    """Read 'word = /phonemes/' and 'word = respelling' lines ('#' starts a comment line)."""
+    """Read 'word = /phonemes/' and 'word = respelling' lines ('#' starts a comment)."""
     entries = {}
     for n, raw in enumerate(Path(path).read_text(encoding="utf-8-sig").splitlines(), start=1):
-        line = raw.strip()
+        line = re.sub(r"(^|\s)#.*$", "", raw).strip()
         if not line or line.startswith("#"):
             continue
         m = _DICT_LINE.match(line)

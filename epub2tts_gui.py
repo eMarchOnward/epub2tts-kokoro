@@ -16,13 +16,14 @@ from PySide6.QtWidgets import (
     QSplitter, QTabWidget, QTreeView, QVBoxLayout, QWidget,
 )
 from PySide6.QtCore import QByteArray, QDir, Qt, QThread, Signal, Slot
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QKeySequence, QShortcut
 
 from epub2tts_kokoro.audiobook import (
     OUTPUT_MODES, TEXT_SUFFIXES, Stopped, TtsSettings, epub_info, extract_epub, load_book,
     make_speaker, render_book, render_sample, safe_filename, sample_paragraphs, sample_stem, voice_names,
 )
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
+from epub2tts_gui_help import HelpDialog
 
 APP_DIR = Path(__file__).resolve().parent
 SETTINGS_PATH = APP_DIR / "epub2tts_gui_settings.json"
@@ -208,6 +209,7 @@ class MainWindow(QMainWindow):
         self._loading = True
         self._worker: Worker | None = None
         self._stop_event: threading.Event | None = None
+        self._help: HelpDialog | None = None
 
         self.setAcceptDrops(True)
         self._build_ui()
@@ -499,10 +501,24 @@ class MainWindow(QMainWindow):
         self._stop_btn = QPushButton("Stop")
         self._stop_btn.setToolTip("Stop after the current paragraph; re-run to resume")
         self._stop_btn.clicked.connect(self._stop)
+        help_btn = QPushButton("Help")
+        help_btn.setToolTip("How to use the program (F1)")
+        help_btn.clicked.connect(self._show_help)
+        QShortcut(QKeySequence.StandardKey.HelpContents, self, self._show_help)
         row.addWidget(self._convert_btn)
         row.addWidget(self._stop_btn)
+        row.addSpacing(8)
+        row.addWidget(help_btn)
         vbox.addLayout(row)
         return box
+
+    def _show_help(self):
+        # Not modal, so it can stay open next to the main window
+        if self._help is None:
+            self._help = HelpDialog(self)
+        self._help.show()
+        self._help.raise_()
+        self._help.activateWindow()
 
     # ── Left panel ────────────────────────────────────────────────────────────
 
