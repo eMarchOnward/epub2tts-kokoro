@@ -20,7 +20,7 @@ from PySide6.QtGui import QFont
 
 from epub2tts_kokoro.audiobook import (
     OUTPUT_MODES, TEXT_SUFFIXES, Stopped, TtsSettings, epub_info, extract_epub, load_book,
-    render_book, render_sample, safe_filename, sample_paragraphs, sample_stem, voice_names,
+    make_speaker, render_book, render_sample, safe_filename, sample_paragraphs, sample_stem, voice_names,
 )
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
 
@@ -56,6 +56,7 @@ DEFAULT_SETTINGS: dict = {
     "trim": True,
     "read_titles": True,
     "provider": "",
+    "dictionary": "",
     "output_mode": "m4b",
     "bitrate": "128k",
     "sandbox_text": "How shall we know the past, and how date it?",
@@ -234,6 +235,7 @@ class MainWindow(QMainWindow):
             "trim":            self._trim_check.isChecked(),
             "read_titles":     self._titles_check.isChecked(),
             "provider":        self._provider_combo.currentData() or "",
+            "dictionary":      self._dict_field.text().strip(),
             "output_mode":     self._mode_combo.currentData(),
             "bitrate":         self._bitrate_combo.currentText(),
             "sandbox_text":    self._sandbox_text.toPlainText(),
@@ -269,6 +271,7 @@ class MainWindow(QMainWindow):
         self._trim_check.setChecked(s["trim"])
         self._titles_check.setChecked(s["read_titles"])
         _select_data(self._provider_combo, s["provider"])
+        self._dict_field.setText(_native(s["dictionary"]))
         _select_data(self._mode_combo, s["output_mode"])
         self._bitrate_combo.setCurrentText(s["bitrate"])
         self._sandbox_text.setPlainText(s["sandbox_text"])
@@ -298,7 +301,7 @@ class MainWindow(QMainWindow):
             speed=s["speed"], sentence_pause=s["sentence_pause"], clause_pause=s["clause_pause"],
             trim=s["trim"], paragraph_pause=s["paragraph_pause"],
             chapter_pause=s["chapter_pause"], read_titles=s["read_titles"],
-            provider=s["provider"],
+            provider=s["provider"], dictionary=s["dictionary"],
         )
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -356,6 +359,30 @@ class MainWindow(QMainWindow):
                                       lambda: self._browse_file(self._model_field, "ONNX model (*.onnx)")))
         vbox.addLayout(self._path_row("Voices File:", self._voices_field,
                                       lambda: self._browse_file(self._voices_field, "Voices (*.bin *.npz)")))
+
+        # Pronunciation dictionary
+        self._dict_field = QLineEdit()
+        self._dict_field.setPlaceholderText("(optional: 'word = /phonemes/' or 'word = respelling' per line)")
+        self._dict_field.editingFinished.connect(self._save_settings)
+        load_btn = QPushButton("Load…")
+        load_btn.setFixedWidth(70)
+        load_btn.clicked.connect(lambda: self._browse_file(self._dict_field, "Dictionary (*.txt);;All files (*)",
+                                                           str(APP_DIR / "dictionary.example.txt")))
+        edit_btn = QPushButton("Edit")
+        edit_btn.setFixedWidth(50)
+        edit_btn.setToolTip("Open the dictionary in your text editor")
+        edit_btn.clicked.connect(self._edit_dictionary)
+        clear_btn = QPushButton("Clear")
+        clear_btn.setFixedWidth(50)
+        clear_btn.setToolTip("Stop using a dictionary")
+        clear_btn.clicked.connect(lambda: (self._dict_field.clear(), self._save_settings()))
+        row = QHBoxLayout()
+        row.addWidget(_fixed_label("Dictionary:", 110))
+        row.addWidget(self._dict_field)
+        row.addWidget(load_btn)
+        row.addWidget(edit_btn)
+        row.addWidget(clear_btn)
+        vbox.addLayout(row)
         return box
 
     def _spin(self, lo, hi, step, decimals, suffix="", tip="") -> QDoubleSpinBox:
@@ -515,6 +542,9 @@ class MainWindow(QMainWindow):
         self._sandbox_format_combo.currentIndexChanged.connect(self._save_settings)
         self._sandbox_play_check = QCheckBox("Play when done")
         self._sandbox_play_check.stateChanged.connect(self._save_settings)
+        self._phonemes_btn = QPushButton("Show Phonemes")
+        self._phonemes_btn.setToolTip("Print the phonemes the engine would speak (copy them into a dictionary)")
+        self._phonemes_btn.clicked.connect(self._start_show_phonemes)
         self._sandbox_btn = QPushButton("Convert Sample")
         self._sandbox_btn.clicked.connect(self._start_sample)
         row = QHBoxLayout()
@@ -523,6 +553,7 @@ class MainWindow(QMainWindow):
         row.addSpacing(8)
         row.addWidget(self._sandbox_play_check)
         row.addStretch()
+        row.addWidget(self._phonemes_btn)
         row.addWidget(self._sandbox_btn)
         vbox.addLayout(row)
 
@@ -645,8 +676,8 @@ class MainWindow(QMainWindow):
             field.setText(_native(chosen))
             self._on_dirs_changed()
 
-    def _browse_file(self, field: QLineEdit, filter_str: str):
-        start = field.text().strip() or str(APP_DIR)
+    def _browse_file(self, field: QLineEdit, filter_str: str, default: str = ""):
+        start = field.text().strip() or default or str(APP_DIR)
         chosen, _ = QFileDialog.getOpenFileName(self, "Select File", start, filter_str)
         if chosen:
             field.setText(_native(chosen))
@@ -749,9 +780,24 @@ class MainWindow(QMainWindow):
 
     # ── Conversion ────────────────────────────────────────────────────────────
 
+    def _edit_dictionary(self):
+        path = self._dict_field.text().strip()
+        if not path:
+            QMessageBox.information(self, "No Dictionary",
+                                    "Load a dictionary first (dictionary.example.txt is a good start).")
+            return
+        if not os.path.isfile(path):
+            QMessageBox.warning(self, "Dictionary Missing", f"{path} not found.")
+            return
+        os.startfile(path)
+
     def _check_model_files(self) -> bool:
-        missing = [p for p in (self._model_field.text().strip(), self._voices_field.text().strip())
-                   if not os.path.isfile(p)]
+        files = [self._model_field.text().strip(), self._voices_field.text().strip()]
+        dictionary = self._dict_field.text().strip()
+        if dictionary and not os.path.isfile(dictionary):
+            QMessageBox.warning(self, "Dictionary Missing", f"{dictionary} not found.")
+            return False
+        missing = [p for p in files if not os.path.isfile(p)]
         if missing:
             QMessageBox.warning(self, "Model Files Missing",
                                 "Not found:\n" + "\n".join(missing) + "\n\nDownload them from "
@@ -817,6 +863,25 @@ class MainWindow(QMainWindow):
         self._sample_name_label.setText(f"→ {name}")
         self._sample_name_label.setToolTip(_native(str(folder / name)) if folder else "")
 
+    def _start_show_phonemes(self):
+        if self._worker is not None:
+            return
+        self._save_settings()
+        text = self._sandbox_text.toPlainText()
+        if not sample_paragraphs(text):
+            QMessageBox.information(self, "No Text", "Type some text first.")
+            return
+        if not self._check_model_files():
+            return
+        settings = self._tts_settings()
+
+        def run():
+            ensure_punkt()
+            speaker = make_speaker(settings)
+            for para in sample_paragraphs(text):
+                print(speaker.phonemes(para))
+        self._run_worker(run)
+
     def _start_sample(self):
         if self._worker is not None:
             return
@@ -880,7 +945,7 @@ class MainWindow(QMainWindow):
         self._on_finished()
 
     def _set_busy(self, busy: bool):
-        for w in (self._convert_btn, self._sandbox_btn, self._extract_btn):
+        for w in (self._convert_btn, self._sandbox_btn, self._phonemes_btn, self._extract_btn):
             w.setEnabled(not busy)
         self._stop_btn.setEnabled(busy and self._stop_event is not None)
 

@@ -275,6 +275,13 @@ def build_parser():
     g.add_argument("--speed", type=float, default=1.0, help="reading speed (onnx: 0.5-2.0)")
     g.add_argument("--list-voices", action="store_true", help="list the voices in --onnx-voices and exit")
 
+    g = parser.add_argument_group("pronunciation")
+    g.add_argument("--dictionary", metavar="FILE",
+                   help="pronunciation dictionary: 'word = /phonemes/' or 'word = respelling' per line "
+                        "(see dictionary.example.txt)")
+    g.add_argument("--phonemes", metavar="TEXT",
+                   help="print the phonemes the engine would speak for TEXT ('-' reads stdin) and exit")
+
     g = parser.add_argument_group("pauses")
     g.add_argument("--sentence-pause", type=float, default=0.25, metavar="SEC",
                    help="extra pause after . ! ? (onnx only)")
@@ -316,7 +323,7 @@ def build_parser():
 
 def main():
     from pathlib import Path
-    from .audiobook import (TtsSettings, epub_info, extract_epub, load_book, render_book,
+    from .audiobook import (TtsSettings, epub_info, extract_epub, load_book, phonemize, render_book,
                             render_sample, safe_filename, voice_names)
 
     parser = build_parser()
@@ -343,9 +350,18 @@ def main():
         chapter_pause=args.chapter_pause,
         read_titles=not args.notitles,
         provider=args.provider,
+        dictionary=args.dictionary or "",
     )
     if settings.lang == "" and settings.voice[:1] not in ONNX_LANGS:
         parser.error(f"can't tell the language of speaker '{settings.voice}', use --lang")
+
+    if args.dictionary and not os.path.isfile(args.dictionary):
+        parser.error(f"dictionary {args.dictionary} not found")
+
+    if args.phonemes is not None:
+        ensure_punkt()
+        print(phonemize(settings, sys.stdin.read() if args.phonemes == "-" else args.phonemes))
+        return
 
     if args.sample is not None:
         text = sys.stdin.read() if args.sample == "-" else args.sample

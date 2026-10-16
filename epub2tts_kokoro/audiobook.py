@@ -250,6 +250,7 @@ class TtsSettings:
     chapter_pause: float = 2.0    # seconds
     read_titles: bool = True
     provider: str = ""            # ONNX Runtime execution provider ("" = default)
+    dictionary: str = ""          # pronunciation dictionary file ("" = none)
 
     @property
     def language(self) -> str:
@@ -260,6 +261,9 @@ class TtsSettings:
         d = asdict(self)
         d["model_path"] = Path(self.model_path).name
         del d["voices_path"], d["provider"]
+        if self.dictionary:
+            # Editing the dictionary should re-render, so key on its contents
+            d["dictionary"] = hashlib.sha1(Path(self.dictionary).read_bytes()).hexdigest()
         return json.dumps(d, sort_keys=True)
 
 
@@ -292,6 +296,8 @@ def sample_stem(s: TtsSettings, paragraphs: int = 1) -> str:
             parts.append("notrim")
     if paragraphs > 1:
         parts.append(f"pp{_hundredths(s.paragraph_pause)}s")
+    if s.dictionary:
+        parts.append("dict")
     if s.engine == "torch":
         parts.append("torch")
     return "_".join(parts)
@@ -340,9 +346,83 @@ def _prepare_text(text: str) -> str:
     return " ".join(conditional_sentence_case(s.strip()) for s in sent_tokenize(text))
 
 
+# ── Pronunciation dictionary ─────────────────────────────────────────────────
+
+_DICT_LINE = re.compile(r"^(.+?)\s*=\s*(.+)$")
+
+
+def load_dictionary(path: str) -> dict[str, str]:
+    """Read 'word = /phonemes/' and 'word = respelling' lines ('#' starts a comment line)."""
+    entries = {}
+    for n, raw in enumerate(Path(path).read_text(encoding="utf-8-sig").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _DICT_LINE.match(line)
+        if not m:
+            raise ValueError(f"{path} line {n}: expected 'word = /phonemes/' or 'word = respelling'")
+        entries[m.group(1).strip().lower()] = m.group(2).strip()
+    return entries
+
+
+class Pronouncer:
+    """Applies a pronunciation dictionary: respellings as text, phoneme entries as segments."""
+
+    def __init__(self, entries: dict[str, str]):
+        self.phonemes = {k: v[1:-1].strip() for k, v in entries.items()
+                         if len(v) > 2 and v[0] == v[-1] == "/"}
+        self.respellings = {k: v for k, v in entries.items() if k not in self.phonemes}
+        self._respell_re = self._pattern(self.respellings)
+        self._phoneme_re = self._pattern(self.phonemes)
+
+    @staticmethod
+    def _pattern(words):
+        if not words:
+            return None
+        alternatives = "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+        return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
+
+    def respell(self, text: str) -> str:
+        if self._respell_re is None:
+            return text
+        return self._respell_re.sub(lambda m: self.respellings[m.group(0).lower()], text)
+
+    def split(self, text: str) -> list[tuple[str, str | None]]:
+        """Respell, then split into (text, None) and (phonemes, word) segments."""
+        text = self.respell(text)
+        if self._phoneme_re is None:
+            return [(text, None)]
+        segments, pos = [], 0
+        for m in self._phoneme_re.finditer(text):
+            segments += [(text[pos:m.start()], None), (self.phonemes[m.group(0).lower()], m.group(0))]
+            pos = m.end()
+        segments.append((text[pos:], None))
+        return [(t, word) for t, word in segments if t]
+
+    def check_symbols(self, vocab):
+        for word, ps in self.phonemes.items():
+            unknown = sorted({c for c in ps if c not in vocab and not c.isspace()})
+            if unknown:
+                print(f"  dictionary: '{word}' uses symbols the model doesn't know, they'll be "
+                      f"dropped: {' '.join(unknown)}")
+
+
+def _pronouncer(settings) -> "Pronouncer | None":
+    if not settings.dictionary:
+        return None
+    entries = load_dictionary(settings.dictionary)
+    print(f"Loaded {len(entries)} dictionary entries from {Path(settings.dictionary).name}")
+    return Pronouncer(entries)
+
+
+# A made-up word espeak pronounces consistently, used to hold a dictionary word's place
+_STAND_IN = "Zorbex"
+
+
 class OnnxSpeaker:
     def __init__(self, settings: TtsSettings):
         self.s = settings
+        self._stand_in_cache: dict[str, re.Pattern] = {}
         self.kokoro = _load_kokoro(settings.model_path, settings.voices_path, settings.provider)
         for v in filter(None, (settings.voice, settings.blend_voice)):
             if v not in self.kokoro.voices:
@@ -352,13 +432,48 @@ class OnnxSpeaker:
             other = self.kokoro.get_voice_style(settings.blend_voice)
             style = style * (1 - settings.blend_amount) + other * settings.blend_amount
         self.style = style
+        self.pronouncer = _pronouncer(settings)
+        if self.pronouncer:
+            self.pronouncer.check_symbols(self.kokoro.tokenizer.vocab)
+
+    def _espeak(self, text: str) -> str:
+        return self.kokoro.tokenizer.phonemize(text, self.s.language)
+
+    def _stand_in_pattern(self) -> re.Pattern:
+        """Matches espeak's phonemes for _STAND_IN, whatever stress it gets."""
+        if self.s.language not in self._stand_in_cache:
+            core = re.sub("[ˈˌ]", "", self._espeak(f"a {_STAND_IN}").split()[-1])
+            self._stand_in_cache[self.s.language] = re.compile(
+                "[ˈˌ]?" + "".join(re.escape(c) + "[ˈˌ]?" for c in core))
+        return self._stand_in_cache[self.s.language]
+
+    def phonemes(self, text: str) -> str:
+        text = _prepare_text(text)
+        if not self.pronouncer:
+            return self._espeak(text)
+        segments = self.pronouncer.split(text)
+        entries = [seg for seg, word in segments if word]
+        if not entries:
+            return self._espeak("".join(seg for seg, _ in segments))
+        # Phonemize the whole text with a stand-in for each dictionary word, so the words
+        # around it keep their context (a lone trailing "a" would be read as the letter A)
+        ps = self._espeak("".join(_STAND_IN if word else seg for seg, word in segments))
+        hits = list(self._stand_in_pattern().finditer(ps))
+        if len(hits) == len(entries):
+            out, pos = [], 0
+            for m, entry in zip(hits, entries):
+                out += [ps[pos:m.start()], entry]
+                pos = m.end()
+            return "".join(out + [ps[pos:]])
+        # Couldn't find the stand-ins: phonemize the pieces separately instead
+        return " ".join(seg if word else self._espeak(seg) for seg, word in segments)
 
     def speak(self, text: str) -> np.ndarray:
-        text = _prepare_text(text)
+        phonemes = self.phonemes(text)
         try:
             audio, _ = self.kokoro.create(
-                text, voice=self.style, speed=self.s.speed, lang=self.s.language,
-                trim=self.s.trim, sentence_pause=self.s.sentence_pause,
+                phonemes, voice=self.style, speed=self.s.speed, lang=self.s.language,
+                is_phonemes=True, trim=self.s.trim, sentence_pause=self.s.sentence_pause,
                 clause_pause=self.s.clause_pause)
         except ValueError as e:
             # kokoro-onnx raises this for text with nothing pronounceable
@@ -397,9 +512,30 @@ class TorchSpeaker:
             other = self.pipeline.load_voice(settings.blend_voice)
             voice = voice * (1 - settings.blend_amount) + other * settings.blend_amount
         self.voice = voice
+        self.pronouncer = _pronouncer(settings)
+        # Misaki (English only) takes inline phonemes as [word](/phonemes/)
+        self.inline_phonemes = lang_code in ("a", "b")
+        if self.pronouncer:
+            self.pronouncer.check_symbols(self.pipeline.model.vocab)
+            if self.pronouncer.phonemes and not self.inline_phonemes:
+                print("  dictionary: phoneme entries only work for English with the torch engine; "
+                      "respellings still apply")
+
+    def _misaki_text(self, text: str) -> str:
+        text = _prepare_text(text)
+        if not self.pronouncer:
+            return text
+        if not self.inline_phonemes:
+            return self.pronouncer.respell(text)
+        # Keep spaces around the inline [word](/phonemes/) so misaki sees it as its own token
+        return " ".join(f"[{word.replace('[', '').replace(']', '')}](/{seg}/)" if word else seg.strip()
+                        for seg, word in self.pronouncer.split(text) if word or seg.strip())
+
+    def phonemes(self, text: str) -> str:
+        return self.pipeline.g2p(self._misaki_text(text))[0]
 
     def speak(self, text: str) -> np.ndarray:
-        chunks = [r.audio for r in self.pipeline(_prepare_text(text), voice=self.voice,
+        chunks = [r.audio for r in self.pipeline(self._misaki_text(text), voice=self.voice,
                                                   speed=self.s.speed, split_pattern=r"\n\n\n")
                   if r.audio is not None]
         if not chunks:
@@ -409,6 +545,11 @@ class TorchSpeaker:
 
 def make_speaker(settings: TtsSettings):
     return TorchSpeaker(settings) if settings.engine == "torch" else OnnxSpeaker(settings)
+
+
+def phonemize(settings: TtsSettings, text: str) -> str:
+    """The phonemes the engine would speak for text (handy for writing dictionary entries)."""
+    return make_speaker(settings).phonemes(text)
 
 
 def _silence(seconds: float) -> np.ndarray:

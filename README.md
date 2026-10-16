@@ -66,6 +66,16 @@ Run `epub2tts-kokoro --help` for the full list with defaults. The source can be 
 * `--sample TEXT` (`-` reads stdin) with `--format wav|mp3|m4a` - speak a short text to a file named after the settings, e.g. `us_adam_spd95_sp25s_cp10s.wav`, in `./samples` by default
 * `--onnx-model FILE`, `--onnx-voices FILE`, `--provider NAME`, `--list-voices`
 
+* `--dictionary FILE` - pronunciation dictionary (below), `--phonemes TEXT` - print the phonemes the engine would speak and exit
+
+### Pronunciation dictionary
+For scientific or foreign terms, give `--dictionary FILE` (or **Dictionary** in the GUI) a text file with one entry per line:
+```
+Archaeopteryx = /ˌɑɹkiˈɑptəɹɪks/   # exact phonemes
+Nguyen = win                       # sounds-like respelling
+```
+Matching is whole-word and case-insensitive. Phoneme entries are injected into Misaki as `[word](/phonemes/)` with the torch engine (English voices), and spliced into the espeak-ng phonemes with the onnx engine; respellings work with both. Use `--phonemes "text"` (or **Show Phonemes** in the Sandbox) to see what the engine says now, then copy and fix it. See `dictionary.example.txt`.
+
 ### Using the ONNX engine
 1. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) into `models/` (a smaller `kokoro-v1.0.int8.onnx` is also available)
 2. `epub2tts-kokoro mybook.txt` (ONNX is the default engine; add `--engine torch` for PyTorch)
