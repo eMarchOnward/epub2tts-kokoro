@@ -264,7 +264,7 @@ def build_parser():
                    help="folder name for --extract (default: 'Title - Author')")
 
     g = parser.add_argument_group("voice")
-    g.add_argument("--engine", choices=["torch", "onnx"], default="torch",
+    g.add_argument("--engine", choices=["torch", "onnx"], default="onnx",
                    help="torch (kokoro + PyTorch) or onnx (kokoro-onnx + ONNX Runtime)")
     g.add_argument("--speaker", default="af_heart", help="voice to use")
     g.add_argument("--blend", metavar="VOICE", help="second voice to mix into --speaker")
@@ -272,7 +272,7 @@ def build_parser():
                    help="percentage of --blend to mix in")
     g.add_argument("--lang", choices=sorted(set(ONNX_LANGS.values())),
                    help="language (default: from the first letter of --speaker)")
-    g.add_argument("--speed", type=float, default=1.3, help="reading speed (onnx: 0.5-2.0)")
+    g.add_argument("--speed", type=float, default=1.0, help="reading speed (onnx: 0.5-2.0)")
     g.add_argument("--list-voices", action="store_true", help="list the voices in --onnx-voices and exit")
 
     g = parser.add_argument_group("pauses")

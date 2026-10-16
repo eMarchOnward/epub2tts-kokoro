@@ -16,6 +16,7 @@ dependencies = [
     "beautifulsoup4",
     "ebooklib",
     "kokoro>=0.9.4",
+    "kokoro-onnx",
     "lxml",
     "mutagen",
     "nltk",
@@ -30,8 +31,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-onnx = ["kokoro-onnx"]
-gui = ["kokoro-onnx", "pyside6"]
+gui = ["pyside6"]
 
 [project.scripts]
 epub2tts-kokoro = "epub2tts_kokoro:main"

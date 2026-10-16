@@ -56,7 +56,7 @@ The script manages volume mounts for the current directory and HuggingFace cache
 Run `epub2tts-kokoro --help` for the full list with defaults. The source can be an `.epub`, a `.txt`/`.md` file, or a folder of `.txt`/`.md` files (one book, files read in name order).
 
 * `--extract` / `--extract-name NAME` - extract an EPUB into a `Title - Author` folder with one `.txt` per chapter, instead of a single `.txt`
-* `--engine torch|onnx` - TTS engine (default: torch). `onnx` uses [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) and ONNX Runtime
+* `--engine onnx|torch` - TTS engine (default: onnx, which uses [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) and ONNX Runtime; torch uses kokoro + PyTorch)
 * `--speaker VOICE`, `--blend VOICE`, `--blend-amount PCT` - voice, optionally mixed with a second voice
 * `--lang CODE` - language (default: from the first letter of the speaker), `--speed N` - reading speed
 * `--sentence-pause SEC`, `--clause-pause SEC`, `--no-trim` - ONNX engine only
@@ -67,9 +67,8 @@ Run `epub2tts-kokoro --help` for the full list with defaults. The source can be 
 * `--onnx-model FILE`, `--onnx-voices FILE`, `--provider NAME`, `--list-voices`
 
 ### Using the ONNX engine
-1. `pip install .[onnx]` (or `uv sync --extra onnx`)
-2. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) into `models/` (a smaller `kokoro-v1.0.int8.onnx` is also available)
-3. `epub2tts-kokoro mybook.txt --engine onnx`
+1. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) into `models/` (a smaller `kokoro-v1.0.int8.onnx` is also available)
+2. `epub2tts-kokoro mybook.txt` (ONNX is the default engine; add `--engine torch` for PyTorch)
 
 Use `--provider` to pick an ONNX Runtime execution provider (e.g. `DmlExecutionProvider` with `onnxruntime-directml` installed).
 

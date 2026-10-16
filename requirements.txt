@@ -1,6 +1,7 @@
 beautifulsoup4
 ebooklib
 kokoro>=0.9.4
+kokoro-onnx
 lxml
 mutagen
 nltk
