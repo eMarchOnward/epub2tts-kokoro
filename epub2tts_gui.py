@@ -847,8 +847,10 @@ class MainWindow(QMainWindow):
             for n, path in enumerate(paths, start=1):
                 print(f"\n=== [{n}/{len(paths)}] {path.name} ===")
                 t = time.time()
+                out_dir, into_folder = self._output_dir_for(path, Path(outputs_dir))
                 try:
-                    render_book(load_book(path), settings, Path(outputs_dir), mode, bitrate, stop_event)
+                    render_book(load_book(path), settings, out_dir, mode, bitrate, stop_event,
+                                into_folder)
                 except Stopped:
                     print("Stopped. Finished chapters are kept – convert again to resume.")
                     return
@@ -857,6 +859,21 @@ class MainWindow(QMainWindow):
                     continue
                 print(f"Done in {(time.time() - t) / 60:.1f} min")
         self._run_worker(run)
+
+    def _output_dir_for(self, path: Path, outputs_dir: Path) -> tuple[Path, bool]:
+        """Mirror the source's subfolder of the Inputs dir under the Outputs dir.
+
+        Returns (out_dir, into_folder); into_folder is True for a single file inside a
+        book folder, so chapters converted one at a time all land in the same folder.
+        """
+        inputs_dir = self._settings["inputs_dir"]
+        if not inputs_dir:
+            return outputs_dir, False
+        try:
+            rel = path.parent.resolve().relative_to(Path(inputs_dir).resolve())
+        except (ValueError, OSError):
+            return outputs_dir, False
+        return outputs_dir / rel, path.is_file() and rel != Path(".")
 
     def _sample_dir(self) -> Path | None:
         d = self._sandbox_dir_field.text().strip()

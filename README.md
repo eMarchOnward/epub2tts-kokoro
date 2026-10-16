@@ -110,6 +110,7 @@ Use `--provider` to pick an ONNX Runtime execution provider (e.g. `DmlExecutionP
 - Use the **Sandbox** tab to try settings on a short text; samples go to `Outputs/samples` named after the settings.
 - Select `.txt`/`.md` files or book folders in the **Inputs** tab and click **Convert Selected**. `#` headings become chapters; Markdown syntax is stripped.
 - **Output** can be an M4B audiobook with chapters, one `.m4a` per chapter, or a single `.m4a`.
+- Subfolders of Inputs are mirrored in Outputs, so chapter files from a book folder converted one at a time all end up in `Outputs/<book folder>/`, tagged with the book's title, author, cover and track number.
 - **Stop** finishes the current paragraph; converting again resumes from the last finished chapter.
 
 ## 🐞 Reporting bugs

@@ -59,6 +59,7 @@ class Book:
     author: str
     chapters: list[Chapter]
     cover: Path | None = None
+    track: tuple[int, int] | None = None  # (n, total) of a single file within its folder
 
 
 def safe_filename(name: str, max_len: int = 120) -> str:
@@ -181,7 +182,15 @@ def load_book(path: Path) -> Book:
 
     t, a, chapters = parse_text(path.read_text(encoding="utf-8"), path.stem)
     cover = next((c for c in (path.with_suffix(".png"), path.with_suffix(".jpg")) if c.exists()), None)
-    return Book(path.stem, t or path.stem, a or "", chapters, cover)
+    # A chapter file inside a book folder takes the folder's title, author and cover
+    folder = path.parent
+    info_file = folder / BOOK_INFO
+    info = json.loads(info_file.read_text(encoding="utf-8")) if info_file.exists() else {}
+    cover = cover or next((folder / n for n in COVER_NAMES if (folder / n).exists()), None)
+    siblings = text_files(folder)
+    track = (siblings.index(path) + 1, len(siblings)) if path in siblings else None
+    return Book(path.stem, info.get("title") or t or path.stem, info.get("author") or a or "",
+                chapters, cover, track)
 
 
 # ── EPUB extraction ──────────────────────────────────────────────────────────
@@ -713,8 +722,12 @@ def _encode_chapter(wav: Path, out_path: Path, book: Book, title: str, track: in
 # ── Whole book ───────────────────────────────────────────────────────────────
 
 def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m4b",
-                bitrate: str = "128k", stop_event=None) -> list[Path]:
-    """Render a book to audio. Chapters are cached so a stopped run resumes."""
+                bitrate: str = "128k", stop_event=None, into_folder: bool = False) -> list[Path]:
+    """Render a book to audio. Chapters are cached so a stopped run resumes.
+
+    into_folder: out_dir is the book's own folder (a single chapter file converted on its
+    own), so per-chapter .m4a files go straight into it, named after the source file.
+    """
     if not book.chapters:
         raise ValueError(f"'{book.name}' has no text to read")
     out_dir = Path(out_dir)
@@ -752,7 +765,15 @@ def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m
     titles = [c.title for c in book.chapters]
     base = safe_filename(f"{book.name} ({settings.voice})")
     print("Encoding…")
-    if mode == "chapters":
+    if mode == "chapters" and into_folder:
+        outputs = []
+        for i, (wav, title) in enumerate(zip(wavs, titles), start=1):
+            name = book.name if n == 1 else f"{book.name} {i:02d} {title}"
+            out = out_dir / f"{safe_filename(name, 120)}.m4a"
+            track, total = book.track if n == 1 and book.track else (i, n)
+            _encode_chapter(wav, out, book, title, track, total, bitrate)
+            outputs.append(out)
+    elif mode == "chapters":
         folder = out_dir / base
         folder.mkdir(exist_ok=True)
         width = max(2, len(str(n)))

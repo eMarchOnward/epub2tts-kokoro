@@ -130,7 +130,11 @@ each chapter.</td></tr>
 audiobook players.<br><b>One .m4a per chapter</b>: a folder of numbered tracks.<br>
 <b>Single .m4a</b>: one file without chapter markers.<br>
 Files are named <code>&lt;book&gt; (&lt;voice&gt;)</code>; an existing file with the same name is
-replaced.</td></tr>
+replaced.<br>
+Subfolders of the Inputs Dir are mirrored in the Outputs Dir. If you convert chapter files
+from a book folder one at a time, each goes into the same <code>Outputs/&lt;book folder&gt;/</code>
+(per-chapter mode writes <code>NN Title.m4a</code> straight into it), tagged with the book's
+title, author, cover and track number.</td></tr>
 <tr><th>Bitrate</th><td>AAC quality. The model produces 24 kHz mono, so 64k–96k is already
 plenty; 128k is the safe default.</td></tr>
 <tr><th>Provider</th><td>The ONNX Runtime backend. <i>Default</i> (CPU) works everywhere.
