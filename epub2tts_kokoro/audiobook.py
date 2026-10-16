@@ -235,16 +235,17 @@ def extract_epub(epub_path: Path, out_dir: Path) -> list[Path]:
 
 @dataclass
 class TtsSettings:
-    model_path: str
-    voices_path: str
+    model_path: str = ""          # onnx engine only
+    voices_path: str = ""         # onnx engine only
+    engine: str = "onnx"          # "onnx" (kokoro-onnx) or "torch" (kokoro + PyTorch)
     voice: str = "af_heart"
     blend_voice: str = ""         # second voice to mix in ("" = none)
     blend_amount: float = 0.5     # share of blend_voice, 0..1
     lang: str = ""                # "" = derived from the voice name
     speed: float = 1.0            # kokoro-onnx accepts 0.5..2.0
-    sentence_pause: float = 0.25  # seconds, added by kokoro-onnx after . ! ?
-    clause_pause: float = 0.1     # seconds, added by kokoro-onnx after , ; :
-    trim: bool = True             # trim the model's silence between batches
+    sentence_pause: float = 0.25  # seconds, added by kokoro-onnx after . ! ? (onnx only)
+    clause_pause: float = 0.1     # seconds, added by kokoro-onnx after , ; : (onnx only)
+    trim: bool = True             # trim the model's silence between batches (onnx only)
     paragraph_pause: float = 0.6  # seconds
     chapter_pause: float = 2.0    # seconds
     read_titles: bool = True
@@ -260,6 +261,50 @@ class TtsSettings:
         d["model_path"] = Path(self.model_path).name
         del d["voices_path"], d["provider"]
         return json.dumps(d, sort_keys=True)
+
+
+# Short language tags for sample file names (us_adam rather than am_adam)
+_LANG_ABBR = {"a": "us", "b": "uk", "e": "es", "f": "fr", "h": "hi", "i": "it",
+              "j": "ja", "p": "pt", "z": "zh"}
+
+
+def _voice_abbr(voice: str) -> str:
+    prefix, _, name = voice.partition("_")
+    return f"{_LANG_ABBR.get(prefix[:1], prefix)}_{name}" if name else voice
+
+
+def _hundredths(seconds: float) -> str:
+    return str(round(seconds * 100))
+
+
+def sample_stem(s: TtsSettings, paragraphs: int = 1) -> str:
+    """File name describing the settings, e.g. us_adam_spd95_sp25s_cp10s."""
+    voice = _voice_abbr(s.voice)
+    if s.blend_voice and s.blend_amount > 0:
+        voice += f"+{_voice_abbr(s.blend_voice)}{round(s.blend_amount * 100)}"
+    parts = [voice]
+    if s.lang and s.lang != ONNX_LANGS.get(s.voice[:1]):
+        parts.append(s.lang.replace("-", ""))
+    parts.append(f"spd{round(s.speed * 100)}")
+    if s.engine == "onnx":
+        parts += [f"sp{_hundredths(s.sentence_pause)}s", f"cp{_hundredths(s.clause_pause)}s"]
+        if not s.trim:
+            parts.append("notrim")
+    if paragraphs > 1:
+        parts.append(f"pp{_hundredths(s.paragraph_pause)}s")
+    if s.engine == "torch":
+        parts.append("torch")
+    return "_".join(parts)
+
+
+def unique_path(path: Path) -> Path:
+    """path, or path with _2, _3, … appended if it already exists."""
+    n = 2
+    candidate = path
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{n}{path.suffix}")
+        n += 1
+    return candidate
 
 
 def voice_names(voices_path: str) -> list[str]:
@@ -290,7 +335,12 @@ def _load_kokoro(model_path: str, voices_path: str, provider: str):
     return _kokoro_cache[key]
 
 
-class Speaker:
+def _prepare_text(text: str) -> str:
+    from nltk.tokenize import sent_tokenize
+    return " ".join(conditional_sentence_case(s.strip()) for s in sent_tokenize(text))
+
+
+class OnnxSpeaker:
     def __init__(self, settings: TtsSettings):
         self.s = settings
         self.kokoro = _load_kokoro(settings.model_path, settings.voices_path, settings.provider)
@@ -304,8 +354,7 @@ class Speaker:
         self.style = style
 
     def speak(self, text: str) -> np.ndarray:
-        from nltk.tokenize import sent_tokenize
-        text = " ".join(conditional_sentence_case(s.strip()) for s in sent_tokenize(text))
+        text = _prepare_text(text)
         try:
             audio, _ = self.kokoro.create(
                 text, voice=self.style, speed=self.s.speed, lang=self.s.language,
@@ -318,14 +367,59 @@ class Speaker:
         return audio.astype(np.float32)
 
 
+def _torch_device() -> str:
+    import torch
+    if torch.cuda.is_available():  # ROCm builds of torch report AMD GPUs here too
+        print("Nvidia/AMD GPU available.")
+        return "cuda"
+    if torch.xpu.is_available():
+        print("Intel XPU (GPU) available.")
+        return "xpu"
+    if torch.backends.mps.is_available():
+        print("Apple MPS GPU available.")
+        return "mps"
+    if torch.is_vulkan_available():
+        print("Vulkan GPU available.")
+        return "vulkan"
+    print("No GPU available. Using CPU.")
+    return "cpu"
+
+
+class TorchSpeaker:
+    def __init__(self, settings: TtsSettings):
+        from kokoro import KPipeline
+        self.s = settings
+        lang_code = next((k for k, v in ONNX_LANGS.items() if v == settings.lang), settings.voice[:1])
+        self.pipeline = KPipeline(lang_code=lang_code, repo_id="hexgrad/Kokoro-82M",
+                                  device=_torch_device())
+        voice = self.pipeline.load_voice(settings.voice)
+        if settings.blend_voice and settings.blend_amount > 0:
+            other = self.pipeline.load_voice(settings.blend_voice)
+            voice = voice * (1 - settings.blend_amount) + other * settings.blend_amount
+        self.voice = voice
+
+    def speak(self, text: str) -> np.ndarray:
+        chunks = [r.audio for r in self.pipeline(_prepare_text(text), voice=self.voice,
+                                                  speed=self.s.speed, split_pattern=r"\n\n\n")
+                  if r.audio is not None]
+        if not chunks:
+            return np.zeros(0, dtype=np.float32)
+        return np.concatenate([c.detach().cpu().numpy() for c in chunks]).astype(np.float32)
+
+
+def make_speaker(settings: TtsSettings):
+    return TorchSpeaker(settings) if settings.engine == "torch" else OnnxSpeaker(settings)
+
+
 def _silence(seconds: float) -> np.ndarray:
     return np.zeros(int(max(seconds, 0) * SAMPLE_RATE), dtype=np.float32)
 
 
-def render_chapter(speaker: Speaker, chapter: Chapter, stop_event=None) -> np.ndarray:
+def render_chapter(speaker, chapter: Chapter, stop_event=None) -> np.ndarray:
     s = speaker.s
     parts = []
-    if s.read_titles and chapter.title:
+    # "# Title" is the heading the CLI's single-file EPUB export puts above "<book>, by <author>"
+    if s.read_titles and chapter.title and chapter.title != "Title":
         parts += [speaker.speak(chapter.title.rstrip(".") + "."), _silence(s.paragraph_pause)]
     n = len(chapter.paragraphs)
     for j, para in enumerate(chapter.paragraphs, start=1):
@@ -338,10 +432,37 @@ def render_chapter(speaker: Speaker, chapter: Chapter, stop_event=None) -> np.nd
     return np.concatenate(parts)
 
 
-def speak_to_wav(settings: TtsSettings, text: str, out_path: Path) -> Path:
-    audio = Speaker(settings).speak(text)
-    sf.write(str(out_path), audio, SAMPLE_RATE, subtype="PCM_16")
-    return Path(out_path)
+def sample_paragraphs(text: str) -> list[str]:
+    paragraphs = (clean_text(p) for p in re.split(r"\n\s*\n", text))
+    return [p for p in paragraphs if any(c.isalnum() for c in p)]
+
+
+def render_sample(settings: TtsSettings, text: str, out_dir: Path, fmt: str = "wav",
+                  bitrate: str = "128k") -> Path:
+    """Speak a short text to out_dir/<settings-based name>.<fmt> (wav, mp3 or m4a)."""
+    paragraphs = sample_paragraphs(text)
+    if not paragraphs:
+        raise ValueError("Nothing to say")
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = unique_path(out_dir / f"{sample_stem(settings, len(paragraphs))}.{fmt}")
+
+    speaker = make_speaker(settings)
+    parts = []
+    for p in paragraphs:
+        parts += [speaker.speak(p), _silence(settings.paragraph_pause)]
+    audio = np.concatenate(parts[:-1])
+
+    if fmt == "wav":
+        sf.write(str(out), audio, SAMPLE_RATE, subtype="PCM_16")
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "sample.wav"
+            sf.write(str(wav), audio, SAMPLE_RATE, subtype="PCM_16")
+            codec = ["-c:a", "libmp3lame", "-q:a", "2"] if fmt == "mp3" else ["-c:a", "aac", "-b:a", bitrate]
+            _ffmpeg(["-i", str(wav), *codec, str(out)])
+    print(f"Wrote {out} ({len(audio) / SAMPLE_RATE:.1f}s of audio)")
+    return out
 
 
 # ── Encoding ─────────────────────────────────────────────────────────────────
@@ -412,7 +533,7 @@ def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m
     work = WORK_ROOT / safe_filename(book.name)
     work.mkdir(parents=True, exist_ok=True)
 
-    speaker = Speaker(settings)
+    speaker = make_speaker(settings)
     n = len(book.chapters)
     print(f"'{book.title}' – {n} chapter(s), voice {settings.voice}"
           + (f" + {settings.blend_voice} {settings.blend_amount:.0%}" if settings.blend_voice else "")

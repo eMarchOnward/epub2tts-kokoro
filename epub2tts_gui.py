@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFileDialog, QFileSystemModel, QFrame, QGroupBox, QHBoxLayout, QLabel,
+    QDoubleSpinBox, QFileDialog, QFileSystemModel, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
     QSplitter, QTabWidget, QTreeView, QVBoxLayout, QWidget,
 )
@@ -20,7 +20,7 @@ from PySide6.QtGui import QFont
 
 from epub2tts_kokoro.audiobook import (
     OUTPUT_MODES, TEXT_SUFFIXES, Stopped, TtsSettings, epub_info, extract_epub, load_book,
-    render_book, safe_filename, speak_to_wav, voice_names,
+    render_book, render_sample, safe_filename, sample_paragraphs, sample_stem, voice_names,
 )
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
 
@@ -58,7 +58,10 @@ DEFAULT_SETTINGS: dict = {
     "provider": "",
     "output_mode": "m4b",
     "bitrate": "128k",
-    "test_text": "How shall we know the past, and how date it?",
+    "sandbox_text": "How shall we know the past, and how date it?",
+    "sandbox_dir": "",
+    "sandbox_format": "wav",
+    "sandbox_play": True,
     "window_geometry": "",
     "splitter_sizes": [420, 780],
 }
@@ -208,7 +211,6 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self._build_ui()
         self._apply_settings_to_ui()
-        self._loading = False
         self._restore_window_geometry()
         self._set_busy(False)
 
@@ -234,7 +236,10 @@ class MainWindow(QMainWindow):
             "provider":        self._provider_combo.currentData() or "",
             "output_mode":     self._mode_combo.currentData(),
             "bitrate":         self._bitrate_combo.currentText(),
-            "test_text":       self._test_field.text(),
+            "sandbox_text":    self._sandbox_text.toPlainText(),
+            "sandbox_dir":     self._sandbox_dir_field.text().strip(),
+            "sandbox_format":  self._sandbox_format_combo.currentText(),
+            "sandbox_play":    self._sandbox_play_check.isChecked(),
             "splitter_sizes":  self._splitter.sizes(),
         })
 
@@ -243,13 +248,14 @@ class MainWindow(QMainWindow):
             return
         self._collect_settings()
         _write_settings(self._settings)
+        self._update_sample_name()
 
     def _apply_settings_to_ui(self):
         s = self._settings
-        self._inputs_dir_field.setText(s["inputs_dir"])
-        self._outputs_dir_field.setText(s["outputs_dir"])
-        self._model_field.setText(s["model_path"])
-        self._voices_field.setText(s["voices_path"])
+        self._inputs_dir_field.setText(_native(s["inputs_dir"]))
+        self._outputs_dir_field.setText(_native(s["outputs_dir"]))
+        self._model_field.setText(_native(s["model_path"]))
+        self._voices_field.setText(_native(s["voices_path"]))
         self._populate_voices()
         _select_data(self._voice_combo, s["voice"])
         _select_data(self._blend_combo, s["blend_voice"])
@@ -265,11 +271,16 @@ class MainWindow(QMainWindow):
         _select_data(self._provider_combo, s["provider"])
         _select_data(self._mode_combo, s["output_mode"])
         self._bitrate_combo.setCurrentText(s["bitrate"])
-        self._test_field.setText(s["test_text"])
+        self._sandbox_text.setPlainText(s["sandbox_text"])
+        self._sandbox_dir_field.setText(_native(s["sandbox_dir"]))
+        self._sandbox_format_combo.setCurrentText(s["sandbox_format"])
+        self._sandbox_play_check.setChecked(s["sandbox_play"])
         self._splitter.setSizes(s["splitter_sizes"])
         self._inputs_tree.set_root(s["inputs_dir"])
         self._outputs_tree.set_root(s["outputs_dir"])
         self._update_blend_ui()
+        self._loading = False
+        self._update_sample_name()
 
     def _restore_window_geometry(self):
         geom_b64 = self._settings.get("window_geometry", "")
@@ -454,32 +465,13 @@ class MainWindow(QMainWindow):
         row.addWidget(self._titles_check)
         row.addWidget(self._trim_check)
         row.addStretch()
-        vbox.addLayout(row)
 
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setFrameShadow(QFrame.Shadow.Sunken)
-        vbox.addWidget(sep)
-
-        # Row 4: test voice + actions
-        self._test_field = QLineEdit()
-        self._test_field.setPlaceholderText("Text to try the current settings on")
-        self._test_field.editingFinished.connect(self._save_settings)
-        self._test_btn = QPushButton("Test Voice")
-        self._test_btn.setToolTip("Speak the test text with the current settings and play it")
-        self._test_btn.clicked.connect(self._start_test_voice)
         self._convert_btn = QPushButton("Convert Selected")
         self._convert_btn.setToolTip("Convert the files/folders selected in the Inputs tab")
         self._convert_btn.clicked.connect(self._start_convert)
         self._stop_btn = QPushButton("Stop")
         self._stop_btn.setToolTip("Stop after the current paragraph; re-run to resume")
         self._stop_btn.clicked.connect(self._stop)
-
-        row = QHBoxLayout()
-        row.addWidget(_fixed_label("Test text:", 110))
-        row.addWidget(self._test_field, stretch=1)
-        row.addWidget(self._test_btn)
-        row.addSpacing(16)
         row.addWidget(self._convert_btn)
         row.addWidget(self._stop_btn)
         vbox.addLayout(row)
@@ -491,7 +483,54 @@ class MainWindow(QMainWindow):
         self._left_tabs = QTabWidget()
         self._left_tabs.addTab(self._make_inputs_tab(), "Inputs")
         self._left_tabs.addTab(self._make_outputs_tab(), "Outputs")
+        self._left_tabs.addTab(self._make_sandbox_tab(), "Sandbox")
         return self._left_tabs
+
+    def _make_sandbox_tab(self) -> QWidget:
+        w = QWidget()
+        vbox = QVBoxLayout(w)
+        vbox.setContentsMargins(0, 4, 0, 0)
+        vbox.setSpacing(4)
+
+        self._sandbox_text = QPlainTextEdit()
+        self._sandbox_text.setPlaceholderText("Type or paste text to try the current Conversion settings on.\n"
+                                              "Blank lines separate paragraphs.")
+        self._sandbox_text.setFont(QFont("Segoe UI", 10))
+        self._sandbox_text.textChanged.connect(self._update_sample_name)
+        vbox.addWidget(self._sandbox_text, stretch=1)
+
+        self._sandbox_dir_field = QLineEdit()
+        self._sandbox_dir_field.editingFinished.connect(self._save_settings)
+        browse = QPushButton("Browse…")
+        browse.setFixedWidth(70)
+        browse.clicked.connect(lambda: self._browse_dir(self._sandbox_dir_field))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Save to:"))
+        row.addWidget(self._sandbox_dir_field)
+        row.addWidget(browse)
+        vbox.addLayout(row)
+
+        self._sandbox_format_combo = QComboBox()
+        self._sandbox_format_combo.addItems(["wav", "mp3", "m4a"])
+        self._sandbox_format_combo.currentIndexChanged.connect(self._save_settings)
+        self._sandbox_play_check = QCheckBox("Play when done")
+        self._sandbox_play_check.stateChanged.connect(self._save_settings)
+        self._sandbox_btn = QPushButton("Convert Sample")
+        self._sandbox_btn.clicked.connect(self._start_sample)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Format:"))
+        row.addWidget(self._sandbox_format_combo)
+        row.addSpacing(8)
+        row.addWidget(self._sandbox_play_check)
+        row.addStretch()
+        row.addWidget(self._sandbox_btn)
+        vbox.addLayout(row)
+
+        self._sample_name_label = QLabel()
+        self._sample_name_label.setStyleSheet("color: gray; font-size: 10px;")
+        self._sample_name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        vbox.addWidget(self._sample_name_label)
+        return w
 
     def _make_inputs_tab(self) -> QWidget:
         w = QWidget()
@@ -603,14 +642,14 @@ class MainWindow(QMainWindow):
         start = field.text().strip() or os.getcwd()
         chosen = QFileDialog.getExistingDirectory(self, "Select Folder", start)
         if chosen:
-            field.setText(chosen)
+            field.setText(_native(chosen))
             self._on_dirs_changed()
 
     def _browse_file(self, field: QLineEdit, filter_str: str):
         start = field.text().strip() or str(APP_DIR)
         chosen, _ = QFileDialog.getOpenFileName(self, "Select File", start, filter_str)
         if chosen:
-            field.setText(chosen)
+            field.setText(_native(chosen))
             if field is self._voices_field:
                 self._populate_voices()
             self._save_settings()
@@ -757,24 +796,52 @@ class MainWindow(QMainWindow):
                 print(f"Done in {(time.time() - t) / 60:.1f} min")
         self._run_worker(run)
 
-    def _start_test_voice(self):
+    def _sample_dir(self) -> Path | None:
+        d = self._sandbox_dir_field.text().strip()
+        if d:
+            return Path(d)
+        outputs = self._outputs_dir_field.text().strip()
+        return Path(outputs) / "samples" if outputs else None
+
+    def _update_sample_name(self, *_):
+        if self._loading:
+            return
+        outputs = self._outputs_dir_field.text().strip()
+        self._sandbox_dir_field.setPlaceholderText(
+            _native(str(Path(outputs) / "samples")) if outputs else "(set the Outputs Dir in Settings)")
+        self._collect_settings()
+        paragraphs = len(sample_paragraphs(self._sandbox_text.toPlainText()))
+        name = f"{sample_stem(self._tts_settings(), paragraphs)}.{self._sandbox_format_combo.currentText()}"
+        folder = self._sample_dir()
+        # Only the name: a long path label would force the left panel wide
+        self._sample_name_label.setText(f"→ {name}")
+        self._sample_name_label.setToolTip(_native(str(folder / name)) if folder else "")
+
+    def _start_sample(self):
         if self._worker is not None:
             return
         self._save_settings()
-        text = self._test_field.text().strip()
-        if not text or not self._check_model_files():
+        text = self._sandbox_text.toPlainText()
+        out_dir = self._sample_dir()
+        if out_dir is None:
+            QMessageBox.warning(self, "No Outputs Dir", "Set the Outputs Dir in Settings (or a Save to folder).")
             return
-        out_dir = self._settings["outputs_dir"]
-        out_dir = Path(out_dir) if out_dir and os.path.isdir(out_dir) else APP_DIR
+        if not sample_paragraphs(text):
+            QMessageBox.information(self, "No Text", "Type some text to convert first.")
+            return
+        if not self._check_model_files():
+            return
         settings = self._tts_settings()
-        out = out_dir / f"_voice test ({settings.voice}).wav"
+        fmt, bitrate = self._settings["sandbox_format"], self._settings["bitrate"]
+        play = self._settings["sandbox_play"]
 
         def run():
             ensure_punkt()
             t = time.time()
-            speak_to_wav(settings, text, out)
-            print(f"Wrote {out} in {time.time() - t:.1f}s")
-            os.startfile(str(out))
+            out = render_sample(settings, text, out_dir, fmt, bitrate)
+            print(f"Done in {time.time() - t:.1f}s")
+            if play:
+                os.startfile(str(out))
         self._run_worker(run)
 
     def _stop(self):
@@ -813,7 +880,7 @@ class MainWindow(QMainWindow):
         self._on_finished()
 
     def _set_busy(self, busy: bool):
-        for w in (self._convert_btn, self._test_btn, self._extract_btn):
+        for w in (self._convert_btn, self._sandbox_btn, self._extract_btn):
             w.setEnabled(not busy)
         self._stop_btn.setEnabled(busy and self._stop_event is not None)
 
@@ -861,6 +928,10 @@ def _fixed_label(text: str, width: int) -> QLabel:
     lbl = QLabel(text)
     lbl.setFixedWidth(width)
     return lbl
+
+
+def _native(path: str) -> str:
+    return QDir.toNativeSeparators(path) if path else path
 
 
 def _select_data(combo: QComboBox, data):

@@ -4,23 +4,15 @@ import sys
 if sys.platform == 'darwin':
     os.environ['PYTORCH_ENABLE_MPS_FALLBACK'] = '1'
 import argparse
-import numpy as np
 import re
-import soundfile
-import subprocess
 import warnings
-from tqdm import tqdm
 
 from bs4 import BeautifulSoup
 import ebooklib
 from ebooklib import epub
-import soundfile as sf
 from lxml import etree
-from mutagen import mp4
 import nltk
-from nltk.tokenize import sent_tokenize
 from PIL import Image
-from pydub import AudioSegment
 import zipfile
 
 
@@ -207,60 +199,6 @@ def export(book, sourcefile):
 
     return book_contents
 
-def get_book(sourcefile):
-    book_contents = []
-    book_title = sourcefile
-    book_author = "Unknown"
-    chapter_titles = []
-
-    with open(sourcefile, "r", encoding="utf-8") as file:
-        current_chapter = {"title": "blank", "paragraphs": []}
-        initialized_first_chapter = False
-        lines_skipped = 0
-        for line in file:
-
-            if lines_skipped < 2 and (line.startswith("Title") or line.startswith("Author")):
-                lines_skipped += 1
-                if line.startswith('Title: '):
-                    book_title = line.replace('Title: ', '').strip()
-                elif line.startswith('Author: '):
-                    book_author = line.replace('Author: ', '').strip()
-                continue
-
-            line = line.strip()
-            if line.startswith("#"):
-                if current_chapter["paragraphs"] or not initialized_first_chapter:
-                    if initialized_first_chapter:
-                        book_contents.append(current_chapter)
-                    current_chapter = {"title": None, "paragraphs": []}
-                    initialized_first_chapter = True
-                chapter_title = line[1:].strip()
-                if any(c.isalnum() for c in chapter_title):
-                    current_chapter["title"] = chapter_title
-                    chapter_titles.append(current_chapter["title"])
-                else:
-                    current_chapter["title"] = "blank"
-                    chapter_titles.append("blank")
-            elif line:
-                if not initialized_first_chapter:
-                    chapter_titles.append("blank")
-                    initialized_first_chapter = True
-                if any(char.isalnum() for char in line):
-                    sentences = sent_tokenize(line)
-                    cleaned_sentences = [s for s in sentences if any(char.isalnum() for char in s)]
-                    line = ' '.join(cleaned_sentences)
-                    current_chapter["paragraphs"].append(line)
-
-        # Append the last chapter if it contains any paragraphs.
-        if current_chapter["paragraphs"]:
-            book_contents.append(current_chapter)
-
-    return book_contents, book_title, book_author, chapter_titles
-
-def sort_key(s):
-    # extract number from the string
-    return int(re.findall(r'\d+', s)[0])
-
 def check_for_file(filename):
     if os.path.isfile(filename):
         print(f"The file '{filename}' already exists.")
@@ -270,71 +208,6 @@ def check_for_file(filename):
             sys.exit()
         else:
             os.remove(filename)
-
-def append_silence(tempfile, duration=1200):
-    audio = AudioSegment.from_file(tempfile)
-    # Create a silence segment
-    silence = AudioSegment.silent(duration)
-    # Append the silence segment to the audio
-    combined = audio + silence
-    # Save the combined audio back to file
-    combined.export(tempfile, format="flac")
-
-def break_long_sentence(sentence, max_length=200):
-    # Split sentence based on commas
-    comma_segments = sentence.split(',')
-    segments = []
-    current_segment = ""
-    for segment in comma_segments:
-        # Check if adding the next segment exceeds max_length
-        temp_segment = current_segment + ("," if current_segment else "") + segment
-        if len(temp_segment) > max_length:
-            # Add the current segment to the list and reset it
-            if current_segment:
-                segments.append(current_segment)
-            # Start a new segment with the current part
-            current_segment = segment.strip()
-        else:
-            # Continue building the current segment
-            current_segment = temp_segment.strip()
-    # Don't forget to add the last segment if it exists
-    if current_segment:
-        segments.append(current_segment)
-    return segments
-
-def process_large_text(line):
-    # Tokenize the text into sentences
-    sentences = sent_tokenize(line)
-    # Initialize a list to store processed sentences
-    results = []
-    
-    i = 0
-    while i < len(sentences):
-        sentence = sentences[i]
-        word_count = len(sentence.split())
-        
-        # Combine with the next sentence if this one has fewer than 8 words
-        if word_count < 8 and i + 1 < len(sentences):
-            # Combine the current and next sentence
-            sentence = sentence + ' ' + sentences[i + 1]
-            i += 1  # Skip the next sentence since it's already combined
-
-        if len(sentence) > 500:
-            # Break the long sentences into smaller parts using commas
-            results.extend(break_long_sentence(sentence, max_length=350))
-        else:
-            results.append(sentence)
-        
-        i += 1  # Move to the next sentence
-    
-    # Before returning, combine last elements if they are too short
-    if results and len(results[-1].split()) < 8:
-        if len(results) > 1:
-            # Combine the last two sentences if they are both short
-            results[-2] += ' ' + results[-1]
-            results.pop()
-            
-    return results
 
 def conditional_sentence_case(sent):
     # Split the sentence into words
@@ -361,301 +234,148 @@ ONNX_LANGS = {
     "z": "cmn",
 }
 
-def load_torch_engine(speaker):
-    import torch
-    from kokoro import KPipeline
+def _default_model_file(name):
+    """models/<name> in the repo if it's there, else <name> in the current directory."""
+    bundled = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", name)
+    return bundled if os.path.isfile(bundled) else name
 
-    # Check for GPU (ROCm builds of torch report AMD GPUs through torch.cuda)
-    if torch.cuda.is_available():
-        print('Nvidia/AMD GPU available. Setting as default device.')
-        torch.set_default_device('cuda')
-    elif torch.xpu.is_available():
-        print('Intel XPU (GPU) available. Setting as default device.')
-        torch.set_default_device('xpu')
-    elif torch.backends.mps.is_available():
-        print('Apple MPS GPU available. Setting as default device.')
-        torch.set_default_device('mps')
-    elif torch.is_vulkan_available():
-        print('Vulkan GPU available. Setting as default device.')
-        torch.set_default_device('vulkan')
-    else:
-        print('No GPU available. Using CPU.')
-        torch.set_default_device('cpu')
+class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
+    """Show defaults, but not empty ones like None/False."""
+    def _get_help_string(self, action):
+        if action.default in (None, False, ""):
+            return action.help
+        return super()._get_help_string(action)
 
-    current_device_name = torch.get_default_device() if torch.get_default_device() else 'cpu'
-    current_device = torch.device(current_device_name)
-    print(f"Attempting to use device: {current_device}")
+def build_parser():
+    from .audiobook import OUTPUT_MODES
 
-    pipeline = KPipeline(lang_code=speaker[0])
-
-    # Explicitly move the model to the current default device (e.g., 'xpu')
-    if hasattr(pipeline, 'model') and pipeline.model is not None:
-        try:
-            pipeline.model.to(current_device)
-            print(f"Kokoro model explicitly moved to {current_device}")
-        except Exception as e:
-            print(f"Error moving Kokoro model to {current_device}: {e}")
-    else:
-        print("Warning: KPipeline does not have a 'model' attribute or model is None.")
-
-    def synthesize(text, speed):
-        return [audio for gs, ps, audio in pipeline(text, voice=speaker, speed=speed, split_pattern=r'\n\n\n')]
-    return synthesize
-
-def load_onnx_engine(speaker, model_path, voices_path):
-    try:
-        from kokoro_onnx import Kokoro
-    except ImportError:
-        sys.exit("kokoro-onnx is not installed. Install it with: pip install kokoro-onnx")
-
-    lang = ONNX_LANGS.get(speaker[0])
-    if lang is None:
-        sys.exit(f"Don't know which language to use for speaker '{speaker}'")
-
-    for path in (model_path, voices_path):
-        if not os.path.isfile(path):
-            sys.exit(f"{path} not found. Download the model and voices files from "
-                     "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0")
-
-    kokoro = Kokoro(model_path, voices_path)
-    if speaker not in kokoro.voices:
-        sys.exit(f"Speaker '{speaker}' not found in {voices_path}. Available: {', '.join(sorted(kokoro.voices))}")
-    print(f"Using ONNX model {model_path} with language '{lang}'")
-
-    def synthesize(text, speed):
-        audio, sample_rate = kokoro.create(text, voice=speaker, speed=speed, lang=lang)
-        return [audio]
-    return synthesize
-
-def kokoro_read(paragraph, filename, synthesize, speed):
-    audio_segments = []
-    sentences = process_large_text(paragraph)
-    for sent in sentences:
-        sent = conditional_sentence_case(sent.strip())
-        audio_segments.extend(synthesize(sent, speed))
-
-    final_audio = np.concatenate(audio_segments)
-    soundfile.write(filename, final_audio, 24000)
-
-def read_book(book_contents, synthesize, paragraphpause, speed, notitles):
-    segments = []
-    for i, chapter in enumerate(book_contents, start=1):
-        files = []
-        partname = f"part{i}.flac"
-        print(f"\n\n")
-
-        if os.path.isfile(partname):
-            print(f"{partname} exists, skipping to next chapter")
-            segments.append(partname)
-        else:
-            print(f"Chapter: {chapter['title']}\n")
-            print(f"Section name: \"{chapter['title']}\"")
-            if chapter["title"] == "":
-                chapter["title"] = "blank"
-            if chapter["title"] != "Title" and notitles != True:
-                title_temp = "title.flac"
-                if not os.path.isfile(title_temp):
-                    kokoro_read(chapter['title'] + ".", "title_temp.wav", synthesize, speed)
-                    append_silence("title_temp.wav", paragraphpause)
-                    # Convert to flac
-                    audio = AudioSegment.from_file("title_temp.wav")
-                    audio.export(title_temp, format="flac")
-                    os.remove("title_temp.wav")
-                files.append(title_temp)
-
-            for pindex, paragraph in enumerate(
-                tqdm(chapter["paragraphs"], desc=f"Generating audio files: ",unit='pg')
-            ):
-                ptemp = f"pgraphs{pindex}.flac"
-                if os.path.isfile(ptemp):
-                    print(f"{ptemp} exists, skipping to next paragraph")
-                else:
-                    #sentences = sent_tokenize(paragraph)
-                    filenames = ["sntnc1.wav"]
-                    kokoro_read(paragraph, "sntnc1.wav", synthesize, speed)                    
-                    append_silence("sntnc1.wav", paragraphpause)
-                    # combine sentences in paragraph
-                    sorted_files = sorted(filenames, key=sort_key)
-                    if os.path.exists("sntnc0.wav"):
-                        sorted_files.insert(0, "sntnc0.wav")
-                    combined = AudioSegment.empty()
-                    for file in sorted_files:
-                        combined += AudioSegment.from_file(file)
-                    combined.export(ptemp, format="flac")
-                    for file in sorted_files:
-                        os.remove(file)
-                files.append(ptemp)
-            # combine paragraphs into chapter
-            append_silence(files[-1], 2000)
-            combined = AudioSegment.empty()
-            for file in files:
-                combined += AudioSegment.from_file(file)
-            combined.export(partname, format="flac")
-            for file in files:
-                os.remove(file)
-            segments.append(partname)
-    return segments
-
-def generate_metadata(files, author, title, chapter_titles):
-    chap = 0
-    start_time = 0
-    with open("FFMETADATAFILE", "w") as file:
-        file.write(";FFMETADATA1\n")
-        file.write(f"ARTIST={author}\n")
-        file.write(f"ALBUM={title}\n")
-        file.write(f"TITLE={title}\n")
-        file.write("DESCRIPTION=Made with https://github.com/aedocw/epub2tts-kokoro\n")
-        for file_name in files:
-            duration = get_duration(file_name)
-            file.write("[CHAPTER]\n")
-            file.write("TIMEBASE=1/1000\n")
-            file.write(f"START={start_time}\n")
-            file.write(f"END={start_time + duration}\n")
-            file.write(f"title={chapter_titles[chap]}\n")
-            chap += 1
-            start_time += duration
-
-def get_duration(file_path):
-    audio = AudioSegment.from_file(file_path)
-    duration_milliseconds = len(audio)
-    return duration_milliseconds
-
-def make_m4b(files, sourcefile, speaker):
-    filelist = "filelist.txt"
-    basefile = sourcefile.replace(".txt", "")
-    outputm4a = f"{basefile} ({speaker}).m4a"
-    outputm4b = f"{basefile} ({speaker}).m4b"
-    with open(filelist, "w") as f:
-        for filename in files:
-            filename = filename.replace("'", "'\\''")
-            f.write(f"file '{filename}'\n")
-    ffmpeg_command = [
-        "ffmpeg",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        filelist,
-        "-codec:a",
-        "flac",
-        "-f",
-        "mp4",
-        "-strict",
-        "-2",
-        outputm4a,
-    ]
-    subprocess.run(ffmpeg_command)
-    ffmpeg_command = [
-        "ffmpeg",
-        "-i",
-        outputm4a,
-        "-i",
-        "FFMETADATAFILE",
-        "-map_metadata",
-        "1",
-        "-codec",
-        "aac",
-        outputm4b,
-    ]
-    subprocess.run(ffmpeg_command)
-    os.remove(filelist)
-    os.remove("FFMETADATAFILE")
-    os.remove(outputm4a)
-    for f in files:
-        os.remove(f)
-    return outputm4b
-
-def add_cover(cover_img, filename):
-    try:
-        if os.path.isfile(cover_img):
-            m4b = mp4.MP4(filename)
-            cover_image = open(cover_img, "rb").read()
-            m4b["covr"] = [mp4.MP4Cover(cover_image)]
-            m4b.save()
-        else:
-            print(f"Cover image {cover_img} not found")
-    except:
-        print(f"Cover image {cover_img} not found")
-
-def main():
     parser = argparse.ArgumentParser(
         prog="epub2tts-kokoro",
-        description="Read a text file to audiobook format",
+        description="Read an epub, text or markdown file to an audiobook using Kokoro TTS",
+        formatter_class=_HelpFormatter,
     )
-    parser.add_argument("sourcefile", type=str, help="The epub or text file to process")
-    parser.add_argument(
-        "--speaker",
-        type=str,
-        nargs="?",
-        const="af_heart",
-        default="af_heart",
-        help="Speaker to use (ex af_heart)",
-    )
-    parser.add_argument(
-        "--cover",
-        type=str,
-        help="jpg image to use for cover",
-    )
-    parser.add_argument(
-        "--paragraphpause",
-        type=int,
-        default=600,
-        help="duration of pause after paragraph, in milliseconds (default: 600)"
-    )
-    parser.add_argument(
-        "--speed",
-        type=float,
-        default=1.3,
-        help="reading speed (default: 1.3)"
-    )
-    parser.add_argument(
-        "--notitles",
-        action="store_true",
-        help="Do not read chapter titles"
-    )
-    parser.add_argument(
-        "--engine",
-        choices=["torch", "onnx"],
-        default="torch",
-        help="TTS engine: torch (kokoro + PyTorch) or onnx (kokoro-onnx + ONNX Runtime) (default: torch)"
-    )
-    parser.add_argument(
-        "--onnx-model",
-        type=str,
-        default="kokoro-v1.0.onnx",
-        help="Path to kokoro-onnx model file (default: kokoro-v1.0.onnx)"
-    )
-    parser.add_argument(
-        "--onnx-voices",
-        type=str,
-        default="voices-v1.0.bin",
-        help="Path to kokoro-onnx voices file (default: voices-v1.0.bin)"
-    )
+    parser.add_argument("sourcefile", nargs="?",
+                        help="EPUB to extract, or a .txt/.md file (or folder of them) to read")
 
+    g = parser.add_argument_group("EPUB extraction")
+    g.add_argument("--extract", action="store_true",
+                   help="extract the EPUB into a folder with one .txt per chapter, instead of a single .txt")
+    g.add_argument("--extract-name", metavar="NAME",
+                   help="folder name for --extract (default: 'Title - Author')")
+
+    g = parser.add_argument_group("voice")
+    g.add_argument("--engine", choices=["torch", "onnx"], default="torch",
+                   help="torch (kokoro + PyTorch) or onnx (kokoro-onnx + ONNX Runtime)")
+    g.add_argument("--speaker", default="af_heart", help="voice to use")
+    g.add_argument("--blend", metavar="VOICE", help="second voice to mix into --speaker")
+    g.add_argument("--blend-amount", type=float, default=50, metavar="PCT",
+                   help="percentage of --blend to mix in")
+    g.add_argument("--lang", choices=sorted(set(ONNX_LANGS.values())),
+                   help="language (default: from the first letter of --speaker)")
+    g.add_argument("--speed", type=float, default=1.3, help="reading speed (onnx: 0.5-2.0)")
+    g.add_argument("--list-voices", action="store_true", help="list the voices in --onnx-voices and exit")
+
+    g = parser.add_argument_group("pauses")
+    g.add_argument("--sentence-pause", type=float, default=0.25, metavar="SEC",
+                   help="extra pause after . ! ? (onnx only)")
+    g.add_argument("--clause-pause", type=float, default=0.10, metavar="SEC",
+                   help="extra pause after , ; : (onnx only)")
+    g.add_argument("--paragraph-pause", type=float, default=0.6, metavar="SEC",
+                   help="pause after each paragraph")
+    # Older name for --paragraph-pause, in milliseconds
+    g.add_argument("--paragraphpause", type=int, metavar="MS", help=argparse.SUPPRESS)
+    g.add_argument("--chapter-pause", type=float, default=2.0, metavar="SEC",
+                   help="pause at the end of each chapter")
+    g.add_argument("--no-trim", action="store_true",
+                   help="keep the model's silence between batches (onnx only)")
+    g.add_argument("--notitles", action="store_true", help="do not read chapter titles")
+
+    g = parser.add_argument_group("output")
+    g.add_argument("--output-mode", choices=list(OUTPUT_MODES), default="m4b",
+                   help="; ".join(f"{k} = {v}" for k, v in OUTPUT_MODES.items()))
+    g.add_argument("--outdir", metavar="DIR",
+                   help="output folder (default: beside the source, or ./samples for --sample)")
+    g.add_argument("--bitrate", default="128k", help="AAC bitrate")
+    g.add_argument("--cover", metavar="IMAGE",
+                   help="cover image (default: cover.png in a book folder, or <name>.png beside a file)")
+
+    g = parser.add_argument_group("sample")
+    g.add_argument("--sample", metavar="TEXT",
+                   help="speak TEXT ('-' reads stdin) to a file named after the settings, "
+                        "e.g. us_adam_spd95_sp25s_cp10s.wav")
+    g.add_argument("--format", choices=["wav", "mp3", "m4a"], default="wav", help="--sample file format")
+
+    g = parser.add_argument_group("onnx engine")
+    g.add_argument("--onnx-model", default=_default_model_file("kokoro-v1.0.onnx"), metavar="FILE",
+                   help="kokoro-onnx model file")
+    g.add_argument("--onnx-voices", default=_default_model_file("voices-v1.0.bin"), metavar="FILE",
+                   help="kokoro-onnx voices file")
+    g.add_argument("--provider", default="",
+                   help="ONNX Runtime execution provider, e.g. CUDAExecutionProvider")
+    return parser
+
+def main():
+    from pathlib import Path
+    from .audiobook import (TtsSettings, epub_info, extract_epub, load_book, render_book,
+                            render_sample, safe_filename, voice_names)
+
+    parser = build_parser()
     args = parser.parse_args()
-    print(args)
+
+    if args.list_voices:
+        for v in voice_names(args.onnx_voices):
+            print(v)
+        return
+
+    settings = TtsSettings(
+        model_path=args.onnx_model,
+        voices_path=args.onnx_voices,
+        engine=args.engine,
+        voice=args.speaker,
+        blend_voice=args.blend or "",
+        blend_amount=args.blend_amount / 100,
+        lang=args.lang or "",
+        speed=args.speed,
+        sentence_pause=args.sentence_pause,
+        clause_pause=args.clause_pause,
+        trim=not args.no_trim,
+        paragraph_pause=args.paragraphpause / 1000 if args.paragraphpause is not None else args.paragraph_pause,
+        chapter_pause=args.chapter_pause,
+        read_titles=not args.notitles,
+        provider=args.provider,
+    )
+    if settings.lang == "" and settings.voice[:1] not in ONNX_LANGS:
+        parser.error(f"can't tell the language of speaker '{settings.voice}', use --lang")
+
+    if args.sample is not None:
+        text = sys.stdin.read() if args.sample == "-" else args.sample
+        ensure_punkt()
+        render_sample(settings, text, Path(args.outdir or "samples"), args.format, args.bitrate)
+        return
+
+    if not args.sourcefile:
+        parser.error("sourcefile is required (unless using --sample or --list-voices)")
+    source = Path(args.sourcefile)
+    if not source.exists():
+        parser.error(f"{source} not found")
+
+    if source.suffix.lower() == ".epub":
+        if args.extract:
+            title, author = epub_info(source)
+            name = args.extract_name or safe_filename(f"{title} - {author}" if author else title)
+            extract_epub(source, Path(args.outdir or source.parent) / name)
+        else:
+            export(epub.read_epub(str(source)), str(source))
+        return
 
     ensure_punkt()
+    book = load_book(source)
+    if args.cover:
+        if os.path.isfile(args.cover):
+            book.cover = Path(args.cover)
+        else:
+            print(f"Cover image {args.cover} not found")
+    render_book(book, settings, Path(args.outdir or source.parent), args.output_mode, args.bitrate)
 
-    #If we get an epub, export that to txt file, then exit
-    if args.sourcefile.endswith(".epub"):
-        book = epub.read_epub(args.sourcefile)
-        export(book, args.sourcefile)
-        exit()
-
-   
-
-
-    book_contents, book_title, book_author, chapter_titles = get_book(args.sourcefile)
-    if args.engine == "onnx":
-        synthesize = load_onnx_engine(args.speaker, args.onnx_model, args.onnx_voices)
-    else:
-        synthesize = load_torch_engine(args.speaker)
-    files = read_book(book_contents, synthesize, args.paragraphpause, args.speed, args.notitles)
-    generate_metadata(files, book_author, book_title, chapter_titles)
-    m4bfilename = make_m4b(files, args.sourcefile, args.speaker)
-    add_cover(args.cover, m4bfilename)
-    
 if __name__ == "__main__":
     main()

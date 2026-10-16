@@ -53,22 +53,25 @@ The script manages volume mounts for the current directory and HuggingFace cache
 
 
 ## All options
-* `-h, --help` - show this help message and exit
-* `--speaker SPEAKER` - Speaker to use (example: af_heart)
-* `--cover image.[jpg|png]` - Image to use for cover
-* `--paragraphpause <N>` - Number of milliseconds to pause between paragraphs
-* `--speed <N>` - Reading speed (ex 1.3)
-* `--notitles` - Do not read chapter titles when creating audiobook
-* `--engine torch|onnx` - TTS engine to use (default: torch). `onnx` uses [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) and ONNX Runtime instead of PyTorch
-* `--onnx-model <file>` - Path to the kokoro-onnx model (default: `kokoro-v1.0.onnx`)
-* `--onnx-voices <file>` - Path to the kokoro-onnx voices file (default: `voices-v1.0.bin`)
+Run `epub2tts-kokoro --help` for the full list with defaults. The source can be an `.epub`, a `.txt`/`.md` file, or a folder of `.txt`/`.md` files (one book, files read in name order).
+
+* `--extract` / `--extract-name NAME` - extract an EPUB into a `Title - Author` folder with one `.txt` per chapter, instead of a single `.txt`
+* `--engine torch|onnx` - TTS engine (default: torch). `onnx` uses [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) and ONNX Runtime
+* `--speaker VOICE`, `--blend VOICE`, `--blend-amount PCT` - voice, optionally mixed with a second voice
+* `--lang CODE` - language (default: from the first letter of the speaker), `--speed N` - reading speed
+* `--sentence-pause SEC`, `--clause-pause SEC`, `--no-trim` - ONNX engine only
+* `--paragraph-pause SEC`, `--chapter-pause SEC`, `--notitles`
+* `--output-mode m4b|chapters|single` - M4B with chapters, one `.m4a` per chapter, or a single `.m4a`
+* `--outdir DIR`, `--bitrate 128k`, `--cover IMAGE`
+* `--sample TEXT` (`-` reads stdin) with `--format wav|mp3|m4a` - speak a short text to a file named after the settings, e.g. `us_adam_spd95_sp25s_cp10s.wav`, in `./samples` by default
+* `--onnx-model FILE`, `--onnx-voices FILE`, `--provider NAME`, `--list-voices`
 
 ### Using the ONNX engine
-1. `pip install .[onnx]`
-2. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) (a smaller `kokoro-v1.0.int8.onnx` is also available)
-3. `epub2tts-kokoro mybook.txt --engine onnx --onnx-model kokoro-v1.0.onnx --onnx-voices voices-v1.0.bin`
+1. `pip install .[onnx]` (or `uv sync --extra onnx`)
+2. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) into `models/` (a smaller `kokoro-v1.0.int8.onnx` is also available)
+3. `epub2tts-kokoro mybook.txt --engine onnx`
 
-Set the `ONNX_PROVIDER` environment variable to pick an ONNX Runtime execution provider (e.g. `DmlExecutionProvider` with `onnxruntime-directml` installed).
+Use `--provider` to pick an ONNX Runtime execution provider (e.g. `DmlExecutionProvider` with `onnxruntime-directml` installed).
 
 ## Deactivate virtual environment
 `deactivate`
@@ -82,6 +85,7 @@ Set the `ONNX_PROVIDER` environment variable to pick an ONNX Runtime execution p
 
 - Set the Inputs and Outputs dirs in **Settings**.
 - Drop an EPUB on the window (or use **Extract EPUB…**) to extract it into `Inputs/<Title - Author>/` as one `.txt` per chapter, plus `cover.png` and `book.json`. Delete or edit chapter files before converting.
+- Use the **Sandbox** tab to try settings on a short text; samples go to `Outputs/samples` named after the settings.
 - Select `.txt`/`.md` files or book folders in the **Inputs** tab and click **Convert Selected**. `#` headings become chapters; Markdown syntax is stripped.
 - **Output** can be an M4B audiobook with chapters, one `.m4a` per chapter, or a single `.m4a`.
 - **Stop** finishes the current paragraph; converting again resumes from the last finished chapter.
