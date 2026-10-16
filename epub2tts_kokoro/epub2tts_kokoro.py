@@ -365,9 +365,9 @@ def load_torch_engine(speaker):
     import torch
     from kokoro import KPipeline
 
-    # Check for GPU
+    # Check for GPU (ROCm builds of torch report AMD GPUs through torch.cuda)
     if torch.cuda.is_available():
-        print('Nvidia GPU available. Setting as default device.')
+        print('Nvidia/AMD GPU available. Setting as default device.')
         torch.set_default_device('cuda')
     elif torch.xpu.is_available():
         print('Intel XPU (GPU) available. Setting as default device.')
@@ -375,9 +375,6 @@ def load_torch_engine(speaker):
     elif torch.backends.mps.is_available():
         print('Apple MPS GPU available. Setting as default device.')
         torch.set_default_device('mps')
-    elif torch.backends.rocm.is_available():
-        print('AMD ROCm GPU available. Setting as default device.')
-        torch.set_default_device('rocm')
     elif torch.is_vulkan_available():
         print('Vulkan GPU available. Setting as default device.')
         torch.set_default_device('vulkan')
