@@ -19,7 +19,12 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from .epub2tts_kokoro import ONNX_LANGS, chap2text_epub, conditional_sentence_case, get_epub_cover
+from .epub2tts_kokoro import (ONNX_LANGS, chap2text_epub, conditional_sentence_case, get_epub_cover,
+                              toc_titles)
+from .textnorm import looks_like_heading, normalize, normalize_title, spoken_numbers
+
+# Bump when textnorm changes what gets spoken, so cached chapter audio is re-rendered
+TEXT_VERSION = 1
 
 SAMPLE_RATE = 24000
 TEXT_SUFFIXES = (".txt", ".md")
@@ -72,7 +77,7 @@ _NUMBER_PREFIX = re.compile(r"^\d+[\s._-]+")
 
 
 def clean_text(text: str) -> str:
-    """Strip markdown/HTML syntax and normalise punctuation for reading aloud."""
+    """Strip markdown/HTML syntax, then rewrite symbols, abbreviations, etc. for reading aloud."""
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)          # images
     text = re.sub(r"\[\^[^\]]*\]", "", text)                   # footnote refs
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)       # links
@@ -84,7 +89,7 @@ def clean_text(text: str) -> str:
     text = re.sub(r"[“”]", '"', text)
     text = re.sub(r"[‘’]", "'", text)
     text = text.replace("--", ", ")
-    return re.sub(r"\s+", " ", text).strip()
+    return normalize(re.sub(r"\s+", " ", text).strip())
 
 
 def parse_text(text: str, default_title: str) -> tuple[str | None, str | None, list[Chapter]]:
@@ -123,7 +128,7 @@ def parse_text(text: str, default_title: str) -> tuple[str | None, str | None, l
             continue
         if m := _HEADING.match(line):
             flush()
-            title = clean_text(m.group(2)) or default_title
+            title = normalize_title(clean_text(m.group(2))) or default_title
             if chapters and not chapters[-1].paragraphs:
                 # e.g. "# Part One" directly followed by "## Chapter 1"
                 chapters[-1].title += f". {title}"
@@ -190,6 +195,20 @@ def epub_info(epub_path: Path) -> tuple[str, str]:
             author[0][0] if author else "")
 
 
+def _words(s: str) -> list[str]:
+    return re.findall(r"\w+", s.casefold())
+
+
+def _same_words(a: str, b: str) -> bool:
+    return _words(a) == _words(b)
+
+
+def _contains_words(longer: str, shorter: str) -> bool:
+    """Whether shorter's words end longer's ('RENDEZVOUS 1: CHIMPANZEES', 'CHIMPANZEES')."""
+    a, b = _words(longer), _words(shorter)
+    return bool(b) and a[-len(b):] == b
+
+
 def extract_epub(epub_path: Path, out_dir: Path) -> list[Path]:
     """Write each EPUB chapter to out_dir as 'NN Title.txt', plus cover and book.json."""
     import ebooklib
@@ -208,18 +227,40 @@ def extract_epub(epub_path: Path, out_dir: Path) -> list[Path]:
         Image.open(cover).save(out_dir / "cover.png")
         print("Saved cover.png")
 
-    toc = book.get_toc() if hasattr(book, "get_toc") else []
+    toc = toc_titles(book)
     items = {item.get_id(): item for item in book.get_items() if item.get_type() == ebooklib.ITEM_DOCUMENT}
     chapters = []
+    carried = ""  # the title of a page that had nothing but its title
     for item_id, linear in book.spine:
         item = items.get(item_id)
         if item is None or linear != "yes":
             continue
-        ch_title, paragraphs = chap2text_epub(item.get_content(), item_id=item_id, toc=toc)
+        ch_title, paragraphs = chap2text_epub(item.get_content(), item_id=item_id, toc=toc,
+                                              item_name=item.get_name())
+        ch_title = normalize_title(clean_text(ch_title or ""))
+        # chap2text_epub's last resort; not a real title
+        fallback = normalize_title(item_id.replace(".xhtml", "").replace("_", " ").title())
+        if ch_title == fallback:
+            ch_title = ""
         paragraphs = [clean_text(p) for p in paragraphs]
         paragraphs = [p for p in paragraphs if p]
-        if paragraphs:
-            chapters.append((ch_title or f"Part {len(chapters) + 1}", paragraphs))
+        if paragraphs and looks_like_heading(paragraphs[0]):
+            # A heading styled as a <p>: use it when there's no real title, or when it's a
+            # fuller version of the TOC's ('RENDEZVOUS 1: CHIMPANZEES' vs 'CHIMPANZEES')
+            heading = normalize_title(paragraphs[0])
+            if not ch_title or _contains_words(heading, ch_title):
+                ch_title = heading
+        # Books that style the title as a <p> would otherwise have it read twice
+        if paragraphs and ch_title and _same_words(paragraphs[0], ch_title):
+            paragraphs.pop(0)
+        if not paragraphs:
+            if ch_title:
+                carried = f"{carried}. {ch_title}" if carried else ch_title
+            continue
+        if carried:
+            ch_title = f"{carried}. {ch_title}" if ch_title else carried
+            carried = ""
+        chapters.append((ch_title or fallback or f"Part {len(chapters) + 1}", paragraphs))
 
     width = max(2, len(str(len(chapters))))
     written = []
@@ -261,6 +302,7 @@ class TtsSettings:
         d = asdict(self)
         d["model_path"] = Path(self.model_path).name
         del d["voices_path"], d["provider"]
+        d["text_version"] = TEXT_VERSION
         if self.dictionary:
             # Editing the dictionary should re-render, so key on its contents
             d["dictionary"] = hashlib.sha1(Path(self.dictionary).read_bytes()).hexdigest()
@@ -449,6 +491,8 @@ class OnnxSpeaker:
 
     def phonemes(self, text: str) -> str:
         text = _prepare_text(text)
+        if self.s.language.startswith("en"):
+            text = spoken_numbers(text)  # espeak-ng reads 1859 as "one thousand eight hundred..."
         if not self.pronouncer:
             return self._espeak(text)
         segments = self.pronouncer.split(text)
@@ -549,7 +593,7 @@ def make_speaker(settings: TtsSettings):
 
 def phonemize(settings: TtsSettings, text: str) -> str:
     """The phonemes the engine would speak for text (handy for writing dictionary entries)."""
-    return make_speaker(settings).phonemes(text)
+    return make_speaker(settings).phonemes(clean_text(text))
 
 
 def _silence(seconds: float) -> np.ndarray:

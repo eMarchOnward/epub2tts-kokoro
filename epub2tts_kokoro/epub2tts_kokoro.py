@@ -37,14 +37,33 @@ def ensure_punkt():
     except LookupError:
         nltk.download("punkt_tab")
 
-def chap2text_epub(chap, item_id=None, toc=None):
+def toc_titles(book):
+    """{file name: title} from the EPUB's table of contents, first entry per file."""
+    titles = {}
+
+    def walk(entries):
+        for entry in entries:
+            if isinstance(entry, tuple):  # (Section, [children])
+                section, children = entry
+                if getattr(section, "href", None):
+                    titles.setdefault(os.path.basename(section.href.split("#")[0]), section.title)
+                walk(children)
+            elif getattr(entry, "href", None):
+                titles.setdefault(os.path.basename(entry.href.split("#")[0]), entry.title)
+
+    walk(getattr(book, "toc", []) or [])
+    return titles
+
+
+def chap2text_epub(chap, item_id=None, toc=None, item_name=None):
     """
     Extract chapter title and paragraphs from an EPUB chapter.
     
     Args:
         chap: The chapter content (HTML).
         item_id: The ID of the item in the EPUB spine (for fallback naming).
-        toc: The EPUB's table of contents (for fallback title extraction).
+        toc: {file name: title} from toc_titles() (for fallback title extraction).
+        item_name: The item's file name in the EPUB, which is what the TOC refers to.
     
     Returns:
         tuple: (chapter_title_text, paragraphs)
@@ -61,6 +80,9 @@ def chap2text_epub(chap, item_id=None, toc=None):
     ]
     paragraphs = []
     soup = BeautifulSoup(chap, "html.parser")
+    # "".join(p.strings) below would run the words either side of a <br> together
+    for br in soup.find_all("br"):
+        br.replace_with(" ")
 
     # Step 1: Try to find chapter title in heading tags (<h1>, <h2>, <h3>)
     heading_tags = ['h1', 'h2', 'h3']
@@ -83,10 +105,10 @@ def chap2text_epub(chap, item_id=None, toc=None):
                 break
 
     # Step 3: Fallback to TOC if provided
-    if not chapter_title_text and toc and item_id:
-        for toc_item in toc:
-            if toc_item.href.split('#')[0] == item_id:
-                chapter_title_text = toc_item.title
+    if not chapter_title_text and toc:
+        for key in filter(None, (item_name, item_id)):
+            if os.path.basename(key) in toc:
+                chapter_title_text = toc[os.path.basename(key)]
                 print(f"Found title in TOC for item '{item_id}': '{chapter_title_text}'")
                 break
 
@@ -109,7 +131,8 @@ def chap2text_epub(chap, item_id=None, toc=None):
     chapter_paragraphs = soup.find_all("p")
     if not chapter_paragraphs:
         print(f"No <p> tags found in '{chapter_title_text or item_id}'. Trying <div>.")
-        chapter_paragraphs = soup.find_all("div")
+        # Only the innermost divs, or nested ones would be read more than once
+        chapter_paragraphs = [d for d in soup.find_all("div") if not d.find("div")]
 
     for p in chapter_paragraphs:
         paragraph_text = "".join(p.strings).strip()
@@ -159,7 +182,7 @@ def export(book, sourcefile):
         print(f"Cover image saved to {image_path}")
 
     # Get the table of contents
-    toc = book.get_toc() if hasattr(book, 'get_toc') else []
+    toc = toc_titles(book)
 
     spine_ids = [spine_tuple[0] for spine_tuple in book.spine if spine_tuple[1] == 'yes']
     items = {item.get_id(): item for item in book.get_items() if item.get_type() == ebooklib.ITEM_DOCUMENT}
@@ -169,7 +192,8 @@ def export(book, sourcefile):
         if item is None:
             continue
         # Pass item_id and toc to chap2text_epub
-        chapter_title, chapter_paragraphs = chap2text_epub(item.get_content(), item_id=id, toc=toc)
+        chapter_title, chapter_paragraphs = chap2text_epub(item.get_content(), item_id=id, toc=toc,
+                                                           item_name=item.get_name())
         book_contents.append({"title": chapter_title, "paragraphs": chapter_paragraphs})
 
     outfile = sourcefile.replace(".epub", ".txt")

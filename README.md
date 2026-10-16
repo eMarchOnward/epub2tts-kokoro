@@ -76,6 +76,18 @@ Nguyen = win                       # sounds-like respelling
 ```
 Matching is whole-word and case-insensitive. Phoneme entries are injected into Misaki as `[word](/phonemes/)` with the torch engine (English voices), and spliced into the espeak-ng phonemes with the onnx engine; respellings work with both. Use `--phonemes "text"` (or **Show Phonemes** in the Sandbox) to see what the engine says now, then copy and fix it. See `dictionary.example.txt`.
 
+### Text clean-up
+Extracting an EPUB writes text that is already rewritten for reading aloud, so you can check and edit it in the `.txt` files; the same clean-up runs again when a `.txt`/`.md` is converted (it's English-only, and running it twice changes nothing):
+* Footnote markers (`constants.*`, `†`, superscript digits), numbered citations (`[284]`) and leading bullets (`· This idea…`) are removed
+* Symbols are spelled out: `π` → pi, `70°C` → 70 degrees Celsius, `10²` → 10 squared, `10⁶` → 10 to the power of 6, `7 μm` → 7 micrometres, `±`, `≈`, `×`, `½`, …
+* Cladogram formulae: `{{humans + {chimpanzees + bonobos}} + gorillas}` → humans, plus chimpanzees and bonobos, plus gorillas
+* Abbreviations: Mr./Dr./St. (before a name), e.g., i.e., etc., et al., vs., and c./p./pp./No./Fig. before a number
+* Ranges: `12-15` → 12 to 15; Roman numerals after Chapter/Part/Book/Act etc. and in titles: `Chapter XIV` → Chapter 14
+* ALL-CAPS titles are title-cased; a short ALL-CAPS first line is used as the chapter title when the EPUB has no proper heading, and a title-only page is merged into the next chapter
+* Leftover HTML/Markdown, soft hyphens, `http://`/`www.` prefixes and stray spaces are removed
+
+With the onnx engine (espeak-ng doesn't normalise numbers), years, decimals, money and times are also spoken properly at conversion time: `1859` → eighteen fifty-nine, `the 1990s`, `3.14` → three point one four, `$5.99` → five dollars and ninety-nine cents, `10:30`.
+
 ### Using the ONNX engine
 1. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) into `models/` (a smaller `kokoro-v1.0.int8.onnx` is also available)
 2. `epub2tts-kokoro mybook.txt` (ONNX is the default engine; add `--engine torch` for PyTorch)

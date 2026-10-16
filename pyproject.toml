@@ -20,6 +20,7 @@ dependencies = [
     "lxml",
     "mutagen",
     "nltk",
+    "num2words",  # textnorm: years for the onnx engine (misaki also pulls it in)
     "numpy",
     "pillow",
     "pydub",

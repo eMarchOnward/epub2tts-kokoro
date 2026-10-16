@@ -5,6 +5,7 @@ kokoro-onnx
 lxml
 mutagen
 nltk
+num2words
 numpy
 pillow
 pydub
