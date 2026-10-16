@@ -407,11 +407,15 @@ def load_dictionary(path: str) -> dict[str, str]:
     return entries
 
 
+# Keyboard lookalikes the model doesn't know -> the IPA symbols they're meant to be
+_PHONEME_LOOKALIKES = str.maketrans({"g": "ɡ", "'": "ˈ", "’": "ˈ"})
+
+
 class Pronouncer:
     """Applies a pronunciation dictionary: respellings as text, phoneme entries as segments."""
 
     def __init__(self, entries: dict[str, str]):
-        self.phonemes = {k: v[1:-1].strip() for k, v in entries.items()
+        self.phonemes = {k: v[1:-1].strip().translate(_PHONEME_LOOKALIKES) for k, v in entries.items()
                          if len(v) > 2 and v[0] == v[-1] == "/"}
         self.respellings = {k: v for k, v in entries.items() if k not in self.phonemes}
         self._respell_re = self._pattern(self.respellings)

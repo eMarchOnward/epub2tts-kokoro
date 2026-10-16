@@ -217,7 +217,9 @@ their names.</p>
 <tr><td><code>ŋ</code> si<b>ng</b></td><td><code>j</code> <b>y</b>es</td><td><code>ɡ</code> <b>g</b>o</td></tr>
 </table>
 <p class="tip">Copying from Show Phonemes is the surest way to get symbols the model knows. If an
-entry uses a symbol it doesn't know, the Console warns you and that symbol is skipped.</p>
+entry uses a symbol it doesn't know, the Console warns you and that symbol is skipped. Two common
+keyboard lookalikes are fixed for you: a plain <code>g</code> becomes <code>ɡ</code>, and an
+apostrophe <code>'</code> becomes the stress mark <code>ˈ</code>.</p>
 
 <h2 id="cleanup"><a name="cleanup"></a>Automatic text clean-up</h2>
 <p>Book text is full of things that read badly aloud. When an EPUB is extracted, the text is
