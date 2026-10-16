@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "epub2tts-kokoro"
+version = "1.3.0"
+description = "Tool to read an epub to audiobook using kokoro TTS"
+readme = "README.md"
+license = { text = "GPL-3.0" }
+authors = [{ name = "Christopher Aedo aedo.dev", email = "c@aedo.dev" }]
+# kokoro (PyTorch engine) doesn't support Python 3.13+
+requires-python = ">=3.10,<3.13"
+# Keep in sync with requirements.txt, which the Dockerfiles install from
+dependencies = [
+    "beautifulsoup4",
+    "ebooklib",
+    "kokoro>=0.9.4",
+    "lxml",
+    "mutagen",
+    "nltk",
+    "numpy",
+    "pillow",
+    "pydub",
+    "setuptools==79.0.1",
+    "soundfile",
+    "tqdm",
+    # misaki tries to pip-install this at runtime, which fails in uv venvs
+    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+]
+
+[project.optional-dependencies]
+onnx = ["kokoro-onnx"]
+gui = ["kokoro-onnx", "pyside6"]
+
+[project.scripts]
+epub2tts-kokoro = "epub2tts_kokoro:main"
+
+[tool.setuptools]
+packages = ["epub2tts_kokoro"]

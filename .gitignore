@@ -36,3 +36,4 @@ pip-log.txt
 # Local model files and generated audio
 models/
 output/
+epub2tts_gui_settings.json

@@ -74,6 +74,18 @@ Set the `ONNX_PROVIDER` environment variable to pick an ONNX Runtime execution p
 `deactivate`
 </details>
 
+## 🖥️ GUI (Windows, ONNX engine)
+
+1. `uv sync --extra gui`
+2. Put `kokoro-v1.0.onnx` and `voices-v1.0.bin` in `models/` ([download](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0))
+3. Run `.\epub2tts_gui.ps1` (or `uv run epub2tts_gui.py`)
+
+- Set the Inputs and Outputs dirs in **Settings**.
+- Drop an EPUB on the window (or use **Extract EPUB…**) to extract it into `Inputs/<Title - Author>/` as one `.txt` per chapter, plus `cover.png` and `book.json`. Delete or edit chapter files before converting.
+- Select `.txt`/`.md` files or book folders in the **Inputs** tab and click **Convert Selected**. `#` headings become chapters; Markdown syntax is stripped.
+- **Output** can be an M4B audiobook with chapters, one `.m4a` per chapter, or a single `.m4a`.
+- **Stop** finishes the current paragraph; converting again resumes from the last finished chapter.
+
 ## 🐞 Reporting bugs
 <details>
 <summary>How to report bugs/issues</summary>

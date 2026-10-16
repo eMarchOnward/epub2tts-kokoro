@@ -1,0 +1,906 @@
+#!/usr/bin/env python3
+"""PySide6 GUI for epub2tts-kokoro (kokoro-onnx engine)."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QDoubleSpinBox, QFileDialog, QFileSystemModel, QFrame, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+    QSplitter, QTabWidget, QTreeView, QVBoxLayout, QWidget,
+)
+from PySide6.QtCore import QByteArray, QDir, Qt, QThread, Signal, Slot
+from PySide6.QtGui import QFont
+
+from epub2tts_kokoro.audiobook import (
+    OUTPUT_MODES, TEXT_SUFFIXES, Stopped, TtsSettings, epub_info, extract_epub, load_book,
+    render_book, safe_filename, speak_to_wav, voice_names,
+)
+from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
+
+APP_DIR = Path(__file__).resolve().parent
+SETTINGS_PATH = APP_DIR / "epub2tts_gui_settings.json"
+
+LANGUAGE_NAMES = {
+    "a": ("en-us", "American English"),
+    "b": ("en-gb", "British English"),
+    "e": ("es", "Spanish"),
+    "f": ("fr-fr", "French"),
+    "h": ("hi", "Hindi"),
+    "i": ("it", "Italian"),
+    "j": ("ja", "Japanese"),
+    "p": ("pt-br", "Brazilian Portuguese"),
+    "z": ("cmn", "Mandarin Chinese"),
+}
+
+DEFAULT_SETTINGS: dict = {
+    "inputs_dir": "",
+    "outputs_dir": "",
+    "model_path": str(APP_DIR / "models" / "kokoro-v1.0.onnx"),
+    "voices_path": str(APP_DIR / "models" / "voices-v1.0.bin"),
+    "voice": "af_heart",
+    "blend_voice": "",
+    "blend_amount": 50,
+    "lang": "",
+    "speed": 1.0,
+    "sentence_pause": 0.25,
+    "clause_pause": 0.10,
+    "paragraph_pause": 0.6,
+    "chapter_pause": 2.0,
+    "trim": True,
+    "read_titles": True,
+    "provider": "",
+    "output_mode": "m4b",
+    "bitrate": "128k",
+    "test_text": "How shall we know the past, and how date it?",
+    "window_geometry": "",
+    "splitter_sizes": [420, 780],
+}
+
+if sys.platform == "win32":
+    import ctypes
+    # Tells Windows to treat this script as a distinct application
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ehead.epub2tts_kokoro")
+
+
+# ── Stdout capture ────────────────────────────────────────────────────────────
+
+class _StdoutCapture:
+    """Funnel print() output from the worker thread into a Qt signal."""
+    def __init__(self, signal: Signal):
+        self._signal = signal
+
+    def write(self, text: str):
+        if text:
+            self._signal.emit(text)
+
+    def flush(self):
+        pass
+
+
+# ── Worker thread ─────────────────────────────────────────────────────────────
+
+class Worker(QThread):
+    output   = Signal(str)
+    finished = Signal()
+    error    = Signal(str)
+
+    def __init__(self, func, *args, **kwargs):
+        super().__init__()
+        self._func   = func
+        self._args   = args
+        self._kwargs = kwargs
+
+    def run(self):
+        old_stdout, old_stderr = sys.stdout, sys.stderr
+        sys.stdout = sys.stderr = _StdoutCapture(self.output)
+        try:
+            self._func(*self._args, **self._kwargs)
+            self.finished.emit()
+        except Exception:
+            import traceback
+            self.error.emit(traceback.format_exc())
+        finally:
+            sys.stdout, sys.stderr = old_stdout, old_stderr
+
+
+# ── EPUB extract dialog ───────────────────────────────────────────────────────
+
+class ExtractDialog(QDialog):
+    def __init__(self, epub_path: Path, inputs_dir: Path, default_name: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Extract EPUB")
+        self.setMinimumWidth(520)
+        self._inputs_dir = inputs_dir
+        vbox = QVBoxLayout(self)
+
+        vbox.addWidget(QLabel(f"<b>{epub_path.name}</b>"))
+        vbox.addWidget(QLabel("Extract chapters into this sub-directory of the Inputs Dir:"))
+        self._name_field = QLineEdit(default_name)
+        self._name_field.textChanged.connect(self._update_target)
+        vbox.addWidget(self._name_field)
+        self._target_label = QLabel()
+        self._target_label.setStyleSheet("color: gray; font-size: 10px;")
+        self._target_label.setWordWrap(True)
+        vbox.addWidget(self._target_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Extract")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        vbox.addWidget(buttons)
+        self._ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self._update_target()
+
+    def target(self) -> Path:
+        return self._inputs_dir / safe_filename(self._name_field.text())
+
+    def _update_target(self):
+        target = self.target()
+        note = "  (exists – files with the same names will be overwritten)" if target.exists() else ""
+        self._target_label.setText(f"→ {target}{note}")
+        self._ok_btn.setEnabled(bool(self._name_field.text().strip()))
+
+
+# ── File tree (a directory shown with QFileSystemModel) ──────────────────────
+
+class DirTree(QWidget):
+    def __init__(self, name_filters: list[str], empty_hint: str, parent=None):
+        super().__init__(parent)
+        vbox = QVBoxLayout(self)
+        vbox.setContentsMargins(0, 0, 0, 0)
+
+        self.model = QFileSystemModel(self)
+        self.model.setFilter(QDir.Filter.AllDirs | QDir.Filter.Files | QDir.Filter.NoDotAndDotDot)
+        self.model.setNameFilters(name_filters)
+        self.model.setNameFilterDisables(False)
+
+        self.view = QTreeView()
+        self.view.setModel(self.model)
+        self.view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.view.setSortingEnabled(True)
+        self.view.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        self.view.setColumnHidden(2, True)  # "Type"
+        self.view.setColumnWidth(0, 260)
+        self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.view.setStyleSheet("QTreeView::item { padding: 2px 0; }")
+        vbox.addWidget(self.view)
+
+        self._hint = QLabel(empty_hint)
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hint.setStyleSheet("color: gray;")
+        vbox.addWidget(self._hint)
+
+    def set_root(self, path: str):
+        valid = bool(path) and os.path.isdir(path)
+        self.view.setVisible(valid)
+        self._hint.setVisible(not valid)
+        if valid:
+            self.view.setRootIndex(self.model.setRootPath(path))
+
+    def selected_paths(self) -> list[Path]:
+        return [Path(self.model.filePath(i)) for i in self.view.selectionModel().selectedRows(0)]
+
+    def path_at(self, pos) -> Path | None:
+        idx = self.view.indexAt(pos)
+        return Path(self.model.filePath(idx)) if idx.isValid() else None
+
+
+# ── Main window ───────────────────────────────────────────────────────────────
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("epub2tts-kokoro")
+        self.resize(1200, 850)
+        self._settings: dict = _load_settings()
+        self._loading = True
+        self._worker: Worker | None = None
+        self._stop_event: threading.Event | None = None
+
+        self.setAcceptDrops(True)
+        self._build_ui()
+        self._apply_settings_to_ui()
+        self._loading = False
+        self._restore_window_geometry()
+        self._set_busy(False)
+
+    # ── Settings ──────────────────────────────────────────────────────────────
+
+    def _collect_settings(self):
+        self._settings.update({
+            "inputs_dir":      self._inputs_dir_field.text().strip(),
+            "outputs_dir":     self._outputs_dir_field.text().strip(),
+            "model_path":      self._model_field.text().strip(),
+            "voices_path":     self._voices_field.text().strip(),
+            "voice":           self._voice_combo.currentData() or "",
+            "blend_voice":     self._blend_combo.currentData() or "",
+            "blend_amount":    self._blend_spin.value(),
+            "lang":            self._lang_combo.currentData() or "",
+            "speed":           self._speed_spin.value(),
+            "sentence_pause":  self._sentence_spin.value(),
+            "clause_pause":    self._clause_spin.value(),
+            "paragraph_pause": self._paragraph_spin.value(),
+            "chapter_pause":   self._chapter_spin.value(),
+            "trim":            self._trim_check.isChecked(),
+            "read_titles":     self._titles_check.isChecked(),
+            "provider":        self._provider_combo.currentData() or "",
+            "output_mode":     self._mode_combo.currentData(),
+            "bitrate":         self._bitrate_combo.currentText(),
+            "test_text":       self._test_field.text(),
+            "splitter_sizes":  self._splitter.sizes(),
+        })
+
+    def _save_settings(self, *_):
+        if self._loading:
+            return
+        self._collect_settings()
+        _write_settings(self._settings)
+
+    def _apply_settings_to_ui(self):
+        s = self._settings
+        self._inputs_dir_field.setText(s["inputs_dir"])
+        self._outputs_dir_field.setText(s["outputs_dir"])
+        self._model_field.setText(s["model_path"])
+        self._voices_field.setText(s["voices_path"])
+        self._populate_voices()
+        _select_data(self._voice_combo, s["voice"])
+        _select_data(self._blend_combo, s["blend_voice"])
+        self._blend_spin.setValue(s["blend_amount"])
+        _select_data(self._lang_combo, s["lang"])
+        self._speed_spin.setValue(s["speed"])
+        self._sentence_spin.setValue(s["sentence_pause"])
+        self._clause_spin.setValue(s["clause_pause"])
+        self._paragraph_spin.setValue(s["paragraph_pause"])
+        self._chapter_spin.setValue(s["chapter_pause"])
+        self._trim_check.setChecked(s["trim"])
+        self._titles_check.setChecked(s["read_titles"])
+        _select_data(self._provider_combo, s["provider"])
+        _select_data(self._mode_combo, s["output_mode"])
+        self._bitrate_combo.setCurrentText(s["bitrate"])
+        self._test_field.setText(s["test_text"])
+        self._splitter.setSizes(s["splitter_sizes"])
+        self._inputs_tree.set_root(s["inputs_dir"])
+        self._outputs_tree.set_root(s["outputs_dir"])
+        self._update_blend_ui()
+
+    def _restore_window_geometry(self):
+        geom_b64 = self._settings.get("window_geometry", "")
+        if geom_b64:
+            try:
+                self.restoreGeometry(QByteArray.fromBase64(geom_b64.encode("ascii")))
+            except Exception:
+                pass
+
+    def _tts_settings(self) -> TtsSettings:
+        s = self._settings
+        return TtsSettings(
+            model_path=s["model_path"], voices_path=s["voices_path"], voice=s["voice"],
+            blend_voice=s["blend_voice"], blend_amount=s["blend_amount"] / 100, lang=s["lang"],
+            speed=s["speed"], sentence_pause=s["sentence_pause"], clause_pause=s["clause_pause"],
+            trim=s["trim"], paragraph_pause=s["paragraph_pause"],
+            chapter_pause=s["chapter_pause"], read_titles=s["read_titles"],
+            provider=s["provider"],
+        )
+
+    # ── UI construction ───────────────────────────────────────────────────────
+
+    def _build_ui(self):
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(6, 6, 6, 4)
+        layout.setSpacing(4)
+
+        layout.addWidget(self._make_settings_panel())
+        layout.addWidget(self._make_conversion_panel())
+
+        self._splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._splitter.addWidget(self._make_left_panel())
+        self._splitter.addWidget(self._make_right_panel())
+        self._splitter.setStretchFactor(1, 1)
+        self._splitter.splitterMoved.connect(self._save_settings)
+        layout.addWidget(self._splitter, stretch=1)
+
+    def _path_row(self, label: str, field: QLineEdit, browse_fn) -> QHBoxLayout:
+        row = QHBoxLayout()
+        lbl = QLabel(label)
+        lbl.setFixedWidth(110)
+        btn = QPushButton("Browse…")
+        btn.setFixedWidth(70)
+        btn.clicked.connect(browse_fn)
+        row.addWidget(lbl)
+        row.addWidget(field)
+        row.addWidget(btn)
+        return row
+
+    def _make_settings_panel(self) -> QGroupBox:
+        box = QGroupBox("Settings")
+        vbox = QVBoxLayout(box)
+        vbox.setSpacing(4)
+
+        self._inputs_dir_field = QLineEdit()
+        self._inputs_dir_field.setPlaceholderText("(folder of .txt/.md files, book sub-folders and EPUBs)")
+        self._inputs_dir_field.editingFinished.connect(self._on_dirs_changed)
+        self._outputs_dir_field = QLineEdit()
+        self._outputs_dir_field.setPlaceholderText("(where .m4b/.m4a files are written)")
+        self._outputs_dir_field.editingFinished.connect(self._on_dirs_changed)
+        self._model_field = QLineEdit()
+        self._model_field.editingFinished.connect(self._save_settings)
+        self._voices_field = QLineEdit()
+        self._voices_field.editingFinished.connect(self._on_voices_file_changed)
+
+        vbox.addLayout(self._path_row("Inputs Dir:", self._inputs_dir_field,
+                                      lambda: self._browse_dir(self._inputs_dir_field)))
+        vbox.addLayout(self._path_row("Outputs Dir:", self._outputs_dir_field,
+                                      lambda: self._browse_dir(self._outputs_dir_field)))
+        vbox.addLayout(self._path_row("ONNX Model:", self._model_field,
+                                      lambda: self._browse_file(self._model_field, "ONNX model (*.onnx)")))
+        vbox.addLayout(self._path_row("Voices File:", self._voices_field,
+                                      lambda: self._browse_file(self._voices_field, "Voices (*.bin *.npz)")))
+        return box
+
+    def _spin(self, lo, hi, step, decimals, suffix="", tip="") -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setRange(lo, hi)
+        spin.setSingleStep(step)
+        spin.setDecimals(decimals)
+        spin.setSuffix(suffix)
+        spin.setFixedWidth(80)
+        spin.setToolTip(tip)
+        spin.valueChanged.connect(self._save_settings)
+        return spin
+
+    def _make_conversion_panel(self) -> QGroupBox:
+        box = QGroupBox("Conversion")
+        vbox = QVBoxLayout(box)
+        vbox.setSpacing(4)
+
+        # Row 1: voice, blend, language
+        self._voice_combo = QComboBox()
+        self._voice_combo.setMinimumWidth(230)
+        self._voice_combo.currentIndexChanged.connect(self._save_settings)
+        self._blend_combo = QComboBox()
+        self._blend_combo.setMinimumWidth(230)
+        self._blend_combo.setToolTip("Mix a second voice into the first")
+        self._blend_combo.currentIndexChanged.connect(self._update_blend_ui)
+        self._blend_combo.currentIndexChanged.connect(self._save_settings)
+        self._blend_spin = QSpinBox()
+        self._blend_spin.setRange(0, 100)
+        self._blend_spin.setSuffix(" %")
+        self._blend_spin.setFixedWidth(70)
+        self._blend_spin.setToolTip("How much of the blend voice to mix in")
+        self._blend_spin.valueChanged.connect(self._save_settings)
+        self._lang_combo = QComboBox()
+        self._lang_combo.addItem("Auto (from voice)", "")
+        for code, name in LANGUAGE_NAMES.values():
+            self._lang_combo.addItem(f"{name} ({code})", code)
+        self._lang_combo.setToolTip("Language used to turn text into phonemes")
+        self._lang_combo.currentIndexChanged.connect(self._save_settings)
+
+        row = QHBoxLayout()
+        row.addWidget(_fixed_label("Voice:", 110))
+        row.addWidget(self._voice_combo)
+        row.addSpacing(16)
+        row.addWidget(QLabel("Blend with:"))
+        row.addWidget(self._blend_combo)
+        row.addWidget(self._blend_spin)
+        row.addSpacing(16)
+        row.addWidget(QLabel("Language:"))
+        row.addWidget(self._lang_combo)
+        row.addStretch()
+        vbox.addLayout(row)
+
+        # Row 2: speed and pauses
+        self._speed_spin = self._spin(0.5, 2.0, 0.05, 2, "×", "Reading speed (kokoro-onnx accepts 0.5–2.0)")
+        self._sentence_spin = self._spin(0, 5, 0.05, 2, " s", "Extra pause after . ! ?")
+        self._clause_spin = self._spin(0, 5, 0.05, 2, " s", "Extra pause after , ; :")
+        self._paragraph_spin = self._spin(0, 10, 0.1, 1, " s", "Pause after each paragraph")
+        self._chapter_spin = self._spin(0, 30, 0.5, 1, " s", "Pause at the end of each chapter")
+        row = QHBoxLayout()
+        row.addWidget(_fixed_label("Speed:", 110))
+        row.addWidget(self._speed_spin)
+        for label, spin in [("Sentence pause:", self._sentence_spin), ("Clause pause:", self._clause_spin),
+                            ("Paragraph pause:", self._paragraph_spin), ("Chapter pause:", self._chapter_spin)]:
+            row.addSpacing(16)
+            row.addWidget(QLabel(label))
+            row.addWidget(spin)
+        row.addStretch()
+        vbox.addLayout(row)
+
+        # Row 3: output and toggles
+        self._mode_combo = QComboBox()
+        for key, label in OUTPUT_MODES.items():
+            self._mode_combo.addItem(label, key)
+        self._mode_combo.currentIndexChanged.connect(self._save_settings)
+        self._bitrate_combo = QComboBox()
+        self._bitrate_combo.addItems(["64k", "96k", "128k", "192k"])
+        self._bitrate_combo.setToolTip("AAC bitrate")
+        self._bitrate_combo.currentIndexChanged.connect(self._save_settings)
+        self._provider_combo = QComboBox()
+        self._provider_combo.addItem("Default", "")
+        try:
+            import onnxruntime
+            for p in onnxruntime.get_available_providers():
+                if p != "AzureExecutionProvider":  # remote inference, not useful here
+                    self._provider_combo.addItem(p.replace("ExecutionProvider", ""), p)
+        except ImportError:
+            pass
+        self._provider_combo.setToolTip("ONNX Runtime execution provider (CPU, CUDA, DirectML, …)")
+        self._provider_combo.currentIndexChanged.connect(self._save_settings)
+        self._titles_check = QCheckBox("Read chapter titles")
+        self._titles_check.stateChanged.connect(self._save_settings)
+        self._trim_check = QCheckBox("Trim silence")
+        self._trim_check.setToolTip("Trim the model's own silence where long text is split into batches")
+        self._trim_check.stateChanged.connect(self._save_settings)
+
+        row = QHBoxLayout()
+        row.addWidget(_fixed_label("Output:", 110))
+        row.addWidget(self._mode_combo)
+        row.addSpacing(16)
+        row.addWidget(QLabel("Bitrate:"))
+        row.addWidget(self._bitrate_combo)
+        row.addSpacing(16)
+        row.addWidget(QLabel("Provider:"))
+        row.addWidget(self._provider_combo)
+        row.addSpacing(16)
+        row.addWidget(self._titles_check)
+        row.addWidget(self._trim_check)
+        row.addStretch()
+        vbox.addLayout(row)
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setFrameShadow(QFrame.Shadow.Sunken)
+        vbox.addWidget(sep)
+
+        # Row 4: test voice + actions
+        self._test_field = QLineEdit()
+        self._test_field.setPlaceholderText("Text to try the current settings on")
+        self._test_field.editingFinished.connect(self._save_settings)
+        self._test_btn = QPushButton("Test Voice")
+        self._test_btn.setToolTip("Speak the test text with the current settings and play it")
+        self._test_btn.clicked.connect(self._start_test_voice)
+        self._convert_btn = QPushButton("Convert Selected")
+        self._convert_btn.setToolTip("Convert the files/folders selected in the Inputs tab")
+        self._convert_btn.clicked.connect(self._start_convert)
+        self._stop_btn = QPushButton("Stop")
+        self._stop_btn.setToolTip("Stop after the current paragraph; re-run to resume")
+        self._stop_btn.clicked.connect(self._stop)
+
+        row = QHBoxLayout()
+        row.addWidget(_fixed_label("Test text:", 110))
+        row.addWidget(self._test_field, stretch=1)
+        row.addWidget(self._test_btn)
+        row.addSpacing(16)
+        row.addWidget(self._convert_btn)
+        row.addWidget(self._stop_btn)
+        vbox.addLayout(row)
+        return box
+
+    # ── Left panel ────────────────────────────────────────────────────────────
+
+    def _make_left_panel(self) -> QTabWidget:
+        self._left_tabs = QTabWidget()
+        self._left_tabs.addTab(self._make_inputs_tab(), "Inputs")
+        self._left_tabs.addTab(self._make_outputs_tab(), "Outputs")
+        return self._left_tabs
+
+    def _make_inputs_tab(self) -> QWidget:
+        w = QWidget()
+        vbox = QVBoxLayout(w)
+        vbox.setContentsMargins(0, 4, 0, 0)
+        vbox.setSpacing(4)
+
+        top = QHBoxLayout()
+        extract_btn = QPushButton("Extract EPUB…")
+        extract_btn.clicked.connect(self._browse_epub)
+        self._extract_btn = extract_btn
+        open_btn = QPushButton("Open Dir")
+        open_btn.clicked.connect(lambda: self._open_dir(self._inputs_dir_field.text()))
+        top.addWidget(extract_btn)
+        top.addStretch()
+        top.addWidget(open_btn)
+        vbox.addLayout(top)
+
+        self._inputs_tree = DirTree(["*.txt", "*.md", "*.epub"], "Set the Inputs Dir in Settings")
+        self._inputs_tree.view.customContextMenuRequested.connect(self._on_inputs_context_menu)
+        self._inputs_tree.view.doubleClicked.connect(self._on_inputs_double_clicked)
+        vbox.addWidget(self._inputs_tree)
+
+        hint = QLabel("Select files or book folders, then Convert Selected  ·  drop EPUBs anywhere to extract")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setStyleSheet("color: gray; font-size: 10px;")
+        vbox.addWidget(hint)
+        return w
+
+    def _make_outputs_tab(self) -> QWidget:
+        w = QWidget()
+        vbox = QVBoxLayout(w)
+        vbox.setContentsMargins(0, 4, 0, 0)
+        vbox.setSpacing(4)
+
+        top = QHBoxLayout()
+        open_btn = QPushButton("Open Dir")
+        open_btn.clicked.connect(lambda: self._open_dir(self._outputs_dir_field.text()))
+        top.addStretch()
+        top.addWidget(open_btn)
+        vbox.addLayout(top)
+
+        self._outputs_tree = DirTree(["*.m4b", "*.m4a", "*.wav", "*.mp3"], "Set the Outputs Dir in Settings")
+        self._outputs_tree.view.customContextMenuRequested.connect(self._on_outputs_context_menu)
+        self._outputs_tree.view.doubleClicked.connect(
+            lambda idx: self._open_file(Path(self._outputs_tree.model.filePath(idx))))
+        vbox.addWidget(self._outputs_tree)
+
+        hint = QLabel("Double-click to play")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setStyleSheet("color: gray; font-size: 10px;")
+        vbox.addWidget(hint)
+        return w
+
+    # ── Right panel ───────────────────────────────────────────────────────────
+
+    def _make_right_panel(self) -> QWidget:
+        container = QWidget()
+        vbox = QVBoxLayout(container)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(2)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Console"))
+        top.addStretch()
+        clear_btn = QPushButton("Clear")
+        clear_btn.setFixedWidth(55)
+        top.addWidget(clear_btn)
+        vbox.addLayout(top)
+
+        self._console_view = QPlainTextEdit()
+        self._console_view.setReadOnly(True)
+        self._console_view.setMaximumBlockCount(20000)
+        self._console_view.setFont(QFont("Consolas", 11))
+        self._console_view.setStyleSheet("QPlainTextEdit { background: #1e1e1e; color: #d4d4d4; }")
+        clear_btn.clicked.connect(self._console_view.clear)
+        vbox.addWidget(self._console_view)
+        return container
+
+    # ── Voices ────────────────────────────────────────────────────────────────
+
+    def _populate_voices(self):
+        try:
+            names = voice_names(self._voices_field.text().strip())
+        except Exception:
+            names = [self._settings.get("voice") or "af_heart"]
+        for combo, allow_none in ((self._voice_combo, False), (self._blend_combo, True)):
+            current = combo.currentData()
+            combo.blockSignals(True)
+            combo.clear()
+            if allow_none:
+                combo.addItem("(none)", "")
+            for v in names:
+                combo.addItem(_voice_label(v), v)
+            if current is not None:
+                _select_data(combo, current)
+            combo.blockSignals(False)
+
+    def _on_voices_file_changed(self):
+        self._populate_voices()
+        self._save_settings()
+
+    def _update_blend_ui(self, *_):
+        self._blend_spin.setEnabled(bool(self._blend_combo.currentData()))
+
+    # ── Directory helpers ─────────────────────────────────────────────────────
+
+    def _browse_dir(self, field: QLineEdit):
+        start = field.text().strip() or os.getcwd()
+        chosen = QFileDialog.getExistingDirectory(self, "Select Folder", start)
+        if chosen:
+            field.setText(chosen)
+            self._on_dirs_changed()
+
+    def _browse_file(self, field: QLineEdit, filter_str: str):
+        start = field.text().strip() or str(APP_DIR)
+        chosen, _ = QFileDialog.getOpenFileName(self, "Select File", start, filter_str)
+        if chosen:
+            field.setText(chosen)
+            if field is self._voices_field:
+                self._populate_voices()
+            self._save_settings()
+
+    def _on_dirs_changed(self):
+        self._save_settings()
+        self._inputs_tree.set_root(self._settings["inputs_dir"])
+        self._outputs_tree.set_root(self._settings["outputs_dir"])
+
+    def _open_dir(self, d: str):
+        if d and os.path.isdir(d):
+            os.startfile(d)
+
+    def _open_file(self, path: Path):
+        if path.is_file():
+            os.startfile(str(path))
+
+    def _reveal(self, path: Path):
+        subprocess.Popen(f'explorer /select,"{path}"')
+
+    # ── Inputs tab actions ────────────────────────────────────────────────────
+
+    def _on_inputs_double_clicked(self, idx):
+        path = Path(self._inputs_tree.model.filePath(idx))
+        if path.suffix.lower() == ".epub":
+            self._extract_epubs([path])
+        elif path.is_file():
+            self._open_file(path)
+
+    def _on_inputs_context_menu(self, pos):
+        path = self._inputs_tree.path_at(pos)
+        if path is None:
+            return
+        busy = self._worker is not None
+        menu = QMenu(self)
+        if path.suffix.lower() == ".epub":
+            menu.addAction("Extract…", lambda: self._extract_epubs([path])).setEnabled(not busy)
+        else:
+            menu.addAction("Convert Selected", self._start_convert).setEnabled(not busy)
+        if path.is_file():
+            menu.addAction("Open", lambda: self._open_file(path))
+        menu.addAction("Reveal in Explorer", lambda: self._reveal(path))
+        menu.exec(self._inputs_tree.view.viewport().mapToGlobal(pos))
+
+    def _on_outputs_context_menu(self, pos):
+        path = self._outputs_tree.path_at(pos)
+        if path is None:
+            return
+        menu = QMenu(self)
+        if path.is_file():
+            menu.addAction("Play", lambda: self._open_file(path))
+        menu.addAction("Reveal in Explorer", lambda: self._reveal(path))
+        if path.is_file():
+            menu.addSeparator()
+            menu.addAction("Delete…", lambda: self._delete_output(path))
+        menu.exec(self._outputs_tree.view.viewport().mapToGlobal(pos))
+
+    def _delete_output(self, path: Path):
+        if QMessageBox.question(self, "Delete File", f"Permanently delete {path.name}?") \
+                == QMessageBox.StandardButton.Yes:
+            path.unlink(missing_ok=True)
+
+    # ── EPUB extraction ───────────────────────────────────────────────────────
+
+    def _browse_epub(self):
+        start = self._inputs_dir_field.text().strip() or os.getcwd()
+        files, _ = QFileDialog.getOpenFileNames(self, "Select EPUB(s)", start, "EPUB (*.epub)")
+        if files:
+            self._extract_epubs([Path(f) for f in files])
+
+    def _extract_epubs(self, epubs: list[Path]):
+        if self._worker is not None:
+            return
+        inputs_dir = self._inputs_dir_field.text().strip()
+        if not inputs_dir or not os.path.isdir(inputs_dir):
+            QMessageBox.warning(self, "No Inputs Dir", "Set the Inputs Dir in Settings first.")
+            return
+        jobs = []
+        for epub_path in epubs:
+            try:
+                title, author = epub_info(epub_path)
+            except Exception as e:
+                QMessageBox.warning(self, "Can't Read EPUB", f"{epub_path.name}:\n{e}")
+                continue
+            default = safe_filename(f"{title} - {author}" if author else title)
+            dlg = ExtractDialog(epub_path, Path(inputs_dir), default, self)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                jobs.append((epub_path, dlg.target()))
+        if not jobs:
+            return
+
+        def run():
+            for epub_path, target in jobs:
+                print(f"Extracting {epub_path.name} → {target}")
+                extract_epub(epub_path, target)
+        self._run_worker(run)
+
+    # ── Conversion ────────────────────────────────────────────────────────────
+
+    def _check_model_files(self) -> bool:
+        missing = [p for p in (self._model_field.text().strip(), self._voices_field.text().strip())
+                   if not os.path.isfile(p)]
+        if missing:
+            QMessageBox.warning(self, "Model Files Missing",
+                                "Not found:\n" + "\n".join(missing) + "\n\nDownload them from "
+                                "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0")
+        return not missing
+
+    def _start_convert(self):
+        if self._worker is not None:
+            return
+        self._save_settings()
+        outputs_dir = self._settings["outputs_dir"]
+        if not outputs_dir or not os.path.isdir(outputs_dir):
+            QMessageBox.warning(self, "No Outputs Dir", "Set the Outputs Dir in Settings first.")
+            return
+        paths = [p for p in self._inputs_tree.selected_paths()
+                 if p.is_dir() or p.suffix.lower() in TEXT_SUFFIXES]
+        if not paths:
+            QMessageBox.information(self, "Nothing Selected",
+                                    "Select .txt/.md files or book folders in the Inputs tab.\n"
+                                    "(EPUBs need to be extracted first.)")
+            return
+        if not self._check_model_files():
+            return
+
+        settings = self._tts_settings()
+        mode, bitrate = self._settings["output_mode"], self._settings["bitrate"]
+        stop_event = self._stop_event = threading.Event()
+
+        def run():
+            ensure_punkt()
+            for n, path in enumerate(paths, start=1):
+                print(f"\n=== [{n}/{len(paths)}] {path.name} ===")
+                t = time.time()
+                try:
+                    render_book(load_book(path), settings, Path(outputs_dir), mode, bitrate, stop_event)
+                except Stopped:
+                    print("Stopped. Finished chapters are kept – convert again to resume.")
+                    return
+                except Exception as e:
+                    print(f"[ERROR] {path.name}: {e}")
+                    continue
+                print(f"Done in {(time.time() - t) / 60:.1f} min")
+        self._run_worker(run)
+
+    def _start_test_voice(self):
+        if self._worker is not None:
+            return
+        self._save_settings()
+        text = self._test_field.text().strip()
+        if not text or not self._check_model_files():
+            return
+        out_dir = self._settings["outputs_dir"]
+        out_dir = Path(out_dir) if out_dir and os.path.isdir(out_dir) else APP_DIR
+        settings = self._tts_settings()
+        out = out_dir / f"_voice test ({settings.voice}).wav"
+
+        def run():
+            ensure_punkt()
+            t = time.time()
+            speak_to_wav(settings, text, out)
+            print(f"Wrote {out} in {time.time() - t:.1f}s")
+            os.startfile(str(out))
+        self._run_worker(run)
+
+    def _stop(self):
+        if self._stop_event is not None:
+            self._stop_event.set()
+            self._append_console("\nStopping after the current paragraph…\n")
+
+    # ── Worker management ─────────────────────────────────────────────────────
+
+    def _run_worker(self, func):
+        self._set_busy(True)
+        self._console_view.appendPlainText("")   # blank line before each run
+        self._worker = Worker(func)
+        self._worker.output.connect(self._append_console)
+        self._worker.finished.connect(self._on_finished)
+        self._worker.error.connect(self._on_error)
+        self._worker.start()
+
+    @Slot(str)
+    def _append_console(self, text: str):
+        cursor = self._console_view.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self._console_view.setTextCursor(cursor)
+        self._console_view.insertPlainText(text)
+        self._console_view.ensureCursorVisible()
+
+    @Slot()
+    def _on_finished(self):
+        self._worker = None
+        self._stop_event = None
+        self._set_busy(False)
+
+    @Slot(str)
+    def _on_error(self, traceback_text: str):
+        self._console_view.appendPlainText(f"\n[ERROR]\n{traceback_text}")
+        self._on_finished()
+
+    def _set_busy(self, busy: bool):
+        for w in (self._convert_btn, self._test_btn, self._extract_btn):
+            w.setEnabled(not busy)
+        self._stop_btn.setEnabled(busy and self._stop_event is not None)
+
+    # ── Window-level drag-and-drop (EPUBs) ────────────────────────────────────
+
+    @staticmethod
+    def _epub_paths_from_urls(urls) -> list[Path]:
+        return [Path(u.toLocalFile()) for u in urls if u.toLocalFile().lower().endswith(".epub")]
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and self._epub_paths_from_urls(event.mimeData().urls()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        paths = self._epub_paths_from_urls(event.mimeData().urls())
+        if paths:
+            event.acceptProposedAction()
+            self._extract_epubs(paths)
+
+    # ── Window lifecycle ──────────────────────────────────────────────────────
+
+    def closeEvent(self, event):
+        if self._worker is not None:
+            if QMessageBox.question(self, "Conversion Running",
+                                    "A conversion is running. Stop it and quit?") \
+                    != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            if self._stop_event is not None:
+                self._stop_event.set()
+            self._worker.wait(30000)
+        self._settings["window_geometry"] = self.saveGeometry().toBase64().data().decode("ascii")
+        self._save_settings()
+        event.accept()
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _fixed_label(text: str, width: int) -> QLabel:
+    lbl = QLabel(text)
+    lbl.setFixedWidth(width)
+    return lbl
+
+
+def _select_data(combo: QComboBox, data):
+    idx = combo.findData(data)
+    if idx >= 0:
+        combo.setCurrentIndex(idx)
+
+
+def _voice_label(voice: str) -> str:
+    lang = LANGUAGE_NAMES.get(voice[:1], (None, "?"))[1]
+    gender = {"f": "female", "m": "male"}.get(voice[1:2], "")
+    return f"{voice}  ({lang}, {gender})" if gender else f"{voice}  ({lang})"
+
+
+def _load_settings() -> dict:
+    if SETTINGS_PATH.exists():
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            return {**DEFAULT_SETTINGS, **data}
+        except Exception:
+            pass
+    return dict(DEFAULT_SETTINGS)
+
+
+def _write_settings(settings: dict):
+    try:
+        SETTINGS_PATH.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    win = MainWindow()
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
