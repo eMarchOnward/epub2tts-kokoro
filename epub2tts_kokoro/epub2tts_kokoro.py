@@ -8,10 +8,8 @@ import numpy as np
 import re
 import soundfile
 import subprocess
-import torch
 import warnings
 from tqdm import tqdm
-from kokoro import KPipeline
 
 from bs4 import BeautifulSoup
 import ebooklib
@@ -350,18 +348,43 @@ def conditional_sentence_case(sent):
             break  # No need to continue checking once a match is found
     return sent
 
-def kokoro_read(paragraph, speaker, filename, pipeline, speed):
-    audio_segments = []
-    sentences = process_large_text(paragraph)
-    for sent in sentences:
-        sent = conditional_sentence_case(sent.strip())
-        for gs, ps, audio in pipeline(sent, voice=speaker, speed=speed, split_pattern=r'\n\n\n'):
-            audio_segments.append(audio)
+# Kokoro voice names start with a language letter; kokoro-onnx wants espeak language codes
+ONNX_LANGS = {
+    "a": "en-us",
+    "b": "en-gb",
+    "e": "es",
+    "f": "fr-fr",
+    "h": "hi",
+    "i": "it",
+    "j": "ja",
+    "p": "pt-br",
+    "z": "cmn",
+}
 
-    final_audio = np.concatenate(audio_segments)
-    soundfile.write(filename, final_audio, 24000)
+def load_torch_engine(speaker):
+    import torch
+    from kokoro import KPipeline
 
-def read_book(book_contents, speaker, paragraphpause, speed, notitles):
+    # Check for GPU
+    if torch.cuda.is_available():
+        print('Nvidia GPU available. Setting as default device.')
+        torch.set_default_device('cuda')
+    elif torch.xpu.is_available():
+        print('Intel XPU (GPU) available. Setting as default device.')
+        torch.set_default_device('xpu')
+    elif torch.backends.mps.is_available():
+        print('Apple MPS GPU available. Setting as default device.')
+        torch.set_default_device('mps')
+    elif torch.backends.rocm.is_available():
+        print('AMD ROCm GPU available. Setting as default device.')
+        torch.set_default_device('rocm')
+    elif torch.is_vulkan_available():
+        print('Vulkan GPU available. Setting as default device.')
+        torch.set_default_device('vulkan')
+    else:
+        print('No GPU available. Using CPU.')
+        torch.set_default_device('cpu')
+
     current_device_name = torch.get_default_device() if torch.get_default_device() else 'cpu'
     current_device = torch.device(current_device_name)
     print(f"Attempting to use device: {current_device}")
@@ -378,6 +401,46 @@ def read_book(book_contents, speaker, paragraphpause, speed, notitles):
     else:
         print("Warning: KPipeline does not have a 'model' attribute or model is None.")
 
+    def synthesize(text, speed):
+        return [audio for gs, ps, audio in pipeline(text, voice=speaker, speed=speed, split_pattern=r'\n\n\n')]
+    return synthesize
+
+def load_onnx_engine(speaker, model_path, voices_path):
+    try:
+        from kokoro_onnx import Kokoro
+    except ImportError:
+        sys.exit("kokoro-onnx is not installed. Install it with: pip install kokoro-onnx")
+
+    lang = ONNX_LANGS.get(speaker[0])
+    if lang is None:
+        sys.exit(f"Don't know which language to use for speaker '{speaker}'")
+
+    for path in (model_path, voices_path):
+        if not os.path.isfile(path):
+            sys.exit(f"{path} not found. Download the model and voices files from "
+                     "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0")
+
+    kokoro = Kokoro(model_path, voices_path)
+    if speaker not in kokoro.voices:
+        sys.exit(f"Speaker '{speaker}' not found in {voices_path}. Available: {', '.join(sorted(kokoro.voices))}")
+    print(f"Using ONNX model {model_path} with language '{lang}'")
+
+    def synthesize(text, speed):
+        audio, sample_rate = kokoro.create(text, voice=speaker, speed=speed, lang=lang)
+        return [audio]
+    return synthesize
+
+def kokoro_read(paragraph, filename, synthesize, speed):
+    audio_segments = []
+    sentences = process_large_text(paragraph)
+    for sent in sentences:
+        sent = conditional_sentence_case(sent.strip())
+        audio_segments.extend(synthesize(sent, speed))
+
+    final_audio = np.concatenate(audio_segments)
+    soundfile.write(filename, final_audio, 24000)
+
+def read_book(book_contents, synthesize, paragraphpause, speed, notitles):
     segments = []
     for i, chapter in enumerate(book_contents, start=1):
         files = []
@@ -395,7 +458,7 @@ def read_book(book_contents, speaker, paragraphpause, speed, notitles):
             if chapter["title"] != "Title" and notitles != True:
                 title_temp = "title.flac"
                 if not os.path.isfile(title_temp):
-                    kokoro_read(chapter['title'] + ".", speaker, "title_temp.wav", pipeline, speed)
+                    kokoro_read(chapter['title'] + ".", "title_temp.wav", synthesize, speed)
                     append_silence("title_temp.wav", paragraphpause)
                     # Convert to flac
                     audio = AudioSegment.from_file("title_temp.wav")
@@ -412,7 +475,7 @@ def read_book(book_contents, speaker, paragraphpause, speed, notitles):
                 else:
                     #sentences = sent_tokenize(paragraph)
                     filenames = ["sntnc1.wav"]
-                    kokoro_read(paragraph, speaker, "sntnc1.wav", pipeline, speed)                    
+                    kokoro_read(paragraph, "sntnc1.wav", synthesize, speed)                    
                     append_silence("sntnc1.wav", paragraphpause)
                     # combine sentences in paragraph
                     sorted_files = sorted(filenames, key=sort_key)
@@ -519,26 +582,6 @@ def add_cover(cover_img, filename):
         print(f"Cover image {cover_img} not found")
 
 def main():
-     # Check for GPU
-    if torch.cuda.is_available():
-        print('Nvidia GPU available. Setting as default device.')
-        torch.set_default_device('cuda')
-    elif torch.xpu.is_available():
-        print('Intel XPU (GPU) available. Setting as default device.')
-        torch.set_default_device('xpu')
-    elif torch.backends.mps.is_available():
-        print('Apple MPS GPU available. Setting as default device.')
-        torch.set_default_device('mps')
-    elif torch.backends.rocm.is_available():
-        print('AMD ROCm GPU available. Setting as default device.')
-        torch.set_default_device('rocm')
-    elif torch.is_vulkan_available():
-        print('Vulkan GPU available. Setting as default device.')
-        torch.set_default_device('vulkan')
-    else:
-        print('No GPU available. Using CPU.')
-        torch.set_default_device('cpu')
-        
     parser = argparse.ArgumentParser(
         prog="epub2tts-kokoro",
         description="Read a text file to audiobook format",
@@ -574,6 +617,24 @@ def main():
         action="store_true",
         help="Do not read chapter titles"
     )
+    parser.add_argument(
+        "--engine",
+        choices=["torch", "onnx"],
+        default="torch",
+        help="TTS engine: torch (kokoro + PyTorch) or onnx (kokoro-onnx + ONNX Runtime) (default: torch)"
+    )
+    parser.add_argument(
+        "--onnx-model",
+        type=str,
+        default="kokoro-v1.0.onnx",
+        help="Path to kokoro-onnx model file (default: kokoro-v1.0.onnx)"
+    )
+    parser.add_argument(
+        "--onnx-voices",
+        type=str,
+        default="voices-v1.0.bin",
+        help="Path to kokoro-onnx voices file (default: voices-v1.0.bin)"
+    )
 
     args = parser.parse_args()
     print(args)
@@ -590,7 +651,11 @@ def main():
 
 
     book_contents, book_title, book_author, chapter_titles = get_book(args.sourcefile)
-    files = read_book(book_contents, args.speaker, args.paragraphpause, args.speed, args.notitles)
+    if args.engine == "onnx":
+        synthesize = load_onnx_engine(args.speaker, args.onnx_model, args.onnx_voices)
+    else:
+        synthesize = load_torch_engine(args.speaker)
+    files = read_book(book_contents, synthesize, args.paragraphpause, args.speed, args.notitles)
     generate_metadata(files, book_author, book_title, chapter_titles)
     m4bfilename = make_m4b(files, args.sourcefile, args.speaker)
     add_cover(args.cover, m4bfilename)

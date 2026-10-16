@@ -13,6 +13,9 @@ setup(
     version="1.3.0",
     packages=find_packages(),
     install_requires=requirements,
+    extras_require={
+        'onnx': ['kokoro-onnx'],
+    },
     entry_points={
         'console_scripts': [
             'epub2tts-kokoro = epub2tts_kokoro:main'

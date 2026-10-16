@@ -59,6 +59,16 @@ The script manages volume mounts for the current directory and HuggingFace cache
 * `--paragraphpause <N>` - Number of milliseconds to pause between paragraphs
 * `--speed <N>` - Reading speed (ex 1.3)
 * `--notitles` - Do not read chapter titles when creating audiobook
+* `--engine torch|onnx` - TTS engine to use (default: torch). `onnx` uses [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) and ONNX Runtime instead of PyTorch
+* `--onnx-model <file>` - Path to the kokoro-onnx model (default: `kokoro-v1.0.onnx`)
+* `--onnx-voices <file>` - Path to the kokoro-onnx voices file (default: `voices-v1.0.bin`)
+
+### Using the ONNX engine
+1. `pip install .[onnx]`
+2. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) (a smaller `kokoro-v1.0.int8.onnx` is also available)
+3. `epub2tts-kokoro mybook.txt --engine onnx --onnx-model kokoro-v1.0.onnx --onnx-voices voices-v1.0.bin`
+
+Set the `ONNX_PROVIDER` environment variable to pick an ONNX Runtime execution provider (e.g. `DmlExecutionProvider` with `onnxruntime-directml` installed).
 
 ## Deactivate virtual environment
 `deactivate`
