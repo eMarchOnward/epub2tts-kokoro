@@ -1,0 +1,22 @@
+# Pronunciation dictionary for epub2tts-kokoro (--dictionary FILE, or Dictionary in the GUI)
+#
+# One entry per line:   word = /phonemes/    exact phonemes (IPA, as Kokoro uses them)
+#                       word = respelling     plain-text "sounds like" substitution
+#
+# Matching is case-insensitive and whole-word; multi-word phrases work too.
+# Use --phonemes "some text" (or Show Phonemes in the GUI's Sandbox) to see what the
+# engine currently says, then copy and fix the phonemes here.
+# Stress marks: ˈ before the main stressed syllable, ˌ before a secondary one.
+
+Archaeopteryx = /ˌɑɹkiˈɑptəɹɪks/
+Tiktaalik = /tɪkˈtɑlɪk/
+coelacanth = /sˈilə kænθ/
+Kokoro = /kˈOkəɹO/
+Nguyen = win
+
+# Abbreviations: espeak keeps the full stop in "Mr.", which the onnx engine
+# pauses on as if the sentence had ended
+Mr. = Mister
+Mrs. = Missus
+Dr. = Doctor
+St. = Saint
