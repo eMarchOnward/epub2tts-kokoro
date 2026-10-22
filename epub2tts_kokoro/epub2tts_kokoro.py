@@ -288,16 +288,21 @@ def build_parser():
                    help="folder name for --extract (default: 'Title - Author')")
 
     g = parser.add_argument_group("voice")
-    g.add_argument("--engine", choices=["torch", "onnx"], default="onnx",
-                   help="torch (kokoro + PyTorch) or onnx (kokoro-onnx + ONNX Runtime)")
-    g.add_argument("--speaker", default="af_heart", help="voice to use")
+    g.add_argument("--engine", choices=["torch", "onnx", "edge"], default="onnx",
+                   help="torch (kokoro + PyTorch), onnx (kokoro-onnx + ONNX Runtime) or edge "
+                        "(Microsoft Edge online voices, needs internet)")
+    g.add_argument("--speaker", default="af_heart", help="kokoro voice to use")
+    g.add_argument("--edge-voice", default="en-US-EmmaMultilingualNeural", metavar="VOICE",
+                   help="Edge voice to use with --engine edge")
+    g.add_argument("--pitch", type=int, default=0, metavar="HZ", help="pitch shift in Hz (edge only)")
     g.add_argument("--blend", metavar="VOICE", help="second voice to mix into --speaker")
     g.add_argument("--blend-amount", type=float, default=50, metavar="PCT",
                    help="percentage of --blend to mix in")
     g.add_argument("--lang", choices=sorted(set(ONNX_LANGS.values())),
                    help="language (default: from the first letter of --speaker)")
     g.add_argument("--speed", type=float, default=1.0, help="reading speed (onnx: 0.5-2.0)")
-    g.add_argument("--list-voices", action="store_true", help="list the voices in --onnx-voices and exit")
+    g.add_argument("--list-voices", action="store_true",
+                   help="list the voices in --onnx-voices (or Edge's, with --engine edge) and exit")
 
     g = parser.add_argument_group("pronunciation")
     g.add_argument("--dictionary", metavar="FILE",
@@ -347,7 +352,7 @@ def build_parser():
 
 def main():
     from pathlib import Path
-    from .engines import phonemize, voice_names
+    from .engines import edge_voices, phonemize, voice_names
     from .model import safe_filename
     from .render import render_book, render_sample
     from .settings import TtsSettings
@@ -357,8 +362,12 @@ def main():
     args = parser.parse_args()
 
     if args.list_voices:
-        for v in voice_names(args.onnx_voices):
-            print(v)
+        if args.engine == "edge":
+            for v in edge_voices():
+                print(f"{v['ShortName']:40} {v['Gender']:7} {v.get('LocaleName', v['Locale'])}")
+        else:
+            for v in voice_names(args.onnx_voices):
+                print(v)
         return
 
     settings = TtsSettings(
@@ -366,6 +375,8 @@ def main():
         voices_path=args.onnx_voices,
         engine=args.engine,
         voice=args.speaker,
+        edge_voice=args.edge_voice,
+        edge_pitch=args.pitch,
         blend_voice=args.blend or "",
         blend_amount=args.blend_amount / 100,
         lang=args.lang or "",
@@ -379,13 +390,15 @@ def main():
         provider=args.provider,
         dictionary=args.dictionary or "",
     )
-    if settings.lang == "" and settings.voice[:1] not in ONNX_LANGS:
+    if settings.engine != "edge" and settings.lang == "" and settings.voice[:1] not in ONNX_LANGS:
         parser.error(f"can't tell the language of speaker '{settings.voice}', use --lang")
 
     if args.dictionary and not os.path.isfile(args.dictionary):
         parser.error(f"dictionary {args.dictionary} not found")
 
     if args.phonemes is not None:
+        if args.engine == "edge":
+            parser.error("--phonemes needs a kokoro engine (onnx or torch)")
         ensure_punkt()
         print(phonemize(settings, sys.stdin.read() if args.phonemes == "-" else args.phonemes))
         return

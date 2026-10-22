@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QByteArray, QDir, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QFont, QKeySequence, QShortcut
 
-from epub2tts_kokoro.engines import make_speaker, voice_names
+from epub2tts_kokoro.engines import ENGINES, edge_voices, make_speaker, voice_names
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
 from epub2tts_kokoro.model import Stopped, safe_filename
 from epub2tts_kokoro.render import OUTPUT_MODES, render_book, render_sample, sample_paragraphs
@@ -46,7 +46,11 @@ DEFAULT_SETTINGS: dict = {
     "outputs_dir": "",
     "model_path": str(APP_DIR / "models" / "kokoro-v1.0.onnx"),
     "voices_path": str(APP_DIR / "models" / "voices-v1.0.bin"),
+    "engine": "onnx",
     "voice": "af_heart",
+    "edge_locale": "en-US",
+    "edge_voice": "en-US-EmmaMultilingualNeural",
+    "edge_pitch": 0,
     "blend_voice": "",
     "blend_amount": 50,
     "lang": "",
@@ -211,6 +215,7 @@ class MainWindow(QMainWindow):
         self._worker: Worker | None = None
         self._stop_event: threading.Event | None = None
         self._help: HelpDialog | None = None
+        self._edge_voices: list[dict] = []
 
         self.setAcceptDrops(True)
         self._build_ui()
@@ -226,7 +231,11 @@ class MainWindow(QMainWindow):
             "outputs_dir":     self._outputs_dir_field.text().strip(),
             "model_path":      self._model_field.text().strip(),
             "voices_path":     self._voices_field.text().strip(),
+            "engine":          self._engine_combo.currentData(),
             "voice":           self._voice_combo.currentData() or "",
+            "edge_locale":     self._edge_locale_combo.currentData() or self._settings["edge_locale"],
+            "edge_voice":      self._edge_voice_combo.currentData() or self._settings["edge_voice"],
+            "edge_pitch":      self._pitch_spin.value(),
             "blend_voice":     self._blend_combo.currentData() or "",
             "blend_amount":    self._blend_spin.value(),
             "lang":            self._lang_combo.currentData() or "",
@@ -265,6 +274,9 @@ class MainWindow(QMainWindow):
         _select_data(self._voice_combo, s["voice"])
         _select_data(self._blend_combo, s["blend_voice"])
         self._blend_spin.setValue(s["blend_amount"])
+        _select_data(self._engine_combo, s["engine"])
+        self._pitch_spin.setValue(s["edge_pitch"])
+        self._update_engine_ui()
         _select_data(self._lang_combo, s["lang"])
         self._speed_spin.setValue(s["speed"])
         self._sentence_spin.setValue(s["sentence_pause"])
@@ -299,7 +311,8 @@ class MainWindow(QMainWindow):
     def _tts_settings(self) -> TtsSettings:
         s = self._settings
         return TtsSettings(
-            model_path=s["model_path"], voices_path=s["voices_path"], voice=s["voice"],
+            model_path=s["model_path"], voices_path=s["voices_path"], engine=s["engine"], voice=s["voice"],
+            edge_voice=s["edge_voice"], edge_pitch=s["edge_pitch"],
             blend_voice=s["blend_voice"], blend_amount=s["blend_amount"] / 100, lang=s["lang"],
             speed=s["speed"], sentence_pause=s["sentence_pause"], clause_pause=s["clause_pause"],
             trim=s["trim"], paragraph_pause=s["paragraph_pause"],
@@ -404,7 +417,51 @@ class MainWindow(QMainWindow):
         vbox = QVBoxLayout(box)
         vbox.setSpacing(4)
 
-        # Row 1: voice, blend, language
+        # Row 0: engine, and the ONNX Runtime provider when it applies
+        self._engine_combo = QComboBox()
+        for key, label in ENGINES.items():
+            self._engine_combo.addItem(label, key)
+        self._engine_combo.setToolTip("Kokoro runs on this computer; Edge voices need an internet connection")
+        self._engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+        self._provider_combo = QComboBox()
+        self._provider_combo.addItem("Default", "")
+        try:
+            import onnxruntime
+            for p in onnxruntime.get_available_providers():
+                if p != "AzureExecutionProvider":  # remote inference, not useful here
+                    self._provider_combo.addItem(p.replace("ExecutionProvider", ""), p)
+        except ImportError:
+            pass
+        self._provider_combo.setToolTip("ONNX Runtime execution provider (CPU, CUDA, DirectML, …)")
+        self._provider_combo.currentIndexChanged.connect(self._save_settings)
+        self._provider_box = _hbox(QLabel("Provider:"), self._provider_combo)
+        row = QHBoxLayout()
+        row.addWidget(_fixed_label("Engine:", 110))
+        row.addWidget(self._engine_combo)
+        row.addSpacing(16)
+        row.addWidget(self._provider_box)
+        row.addStretch()
+        vbox.addLayout(row)
+
+        # Row 1 (Edge): language, voice, pitch
+        self._edge_locale_combo = QComboBox()
+        self._edge_locale_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._edge_locale_combo.setMinimumContentsLength(30)
+        self._edge_locale_combo.setToolTip("Language and region of the Edge voices to list")
+        self._edge_locale_combo.currentIndexChanged.connect(self._on_edge_locale_changed)
+        self._edge_voice_combo = QComboBox()
+        self._edge_voice_combo.setMinimumWidth(260)
+        self._edge_voice_combo.currentIndexChanged.connect(self._save_settings)
+        self._pitch_spin = QSpinBox()
+        self._pitch_spin.setRange(-50, 50)
+        self._pitch_spin.setSuffix(" Hz")
+        self._pitch_spin.setFixedWidth(80)
+        self._pitch_spin.setToolTip("Raise or lower the voice")
+        self._pitch_spin.valueChanged.connect(self._save_settings)
+        self._edge_voice_box = _hbox(self._edge_locale_combo, self._edge_voice_combo, 16,
+                                     QLabel("Pitch:"), self._pitch_spin)
+
+        # Row 1 (Kokoro): voice, blend, language
         self._voice_combo = QComboBox()
         self._voice_combo.setMinimumWidth(230)
         self._voice_combo.currentIndexChanged.connect(self._save_settings)
@@ -426,16 +483,12 @@ class MainWindow(QMainWindow):
         self._lang_combo.setToolTip("Language used to turn text into phonemes")
         self._lang_combo.currentIndexChanged.connect(self._save_settings)
 
+        self._kokoro_voice_box = _hbox(self._voice_combo, 16, QLabel("Blend with:"), self._blend_combo,
+                                       self._blend_spin, 16, QLabel("Language:"), self._lang_combo)
         row = QHBoxLayout()
         row.addWidget(_fixed_label("Voice:", 110))
-        row.addWidget(self._voice_combo)
-        row.addSpacing(16)
-        row.addWidget(QLabel("Blend with:"))
-        row.addWidget(self._blend_combo)
-        row.addWidget(self._blend_spin)
-        row.addSpacing(16)
-        row.addWidget(QLabel("Language:"))
-        row.addWidget(self._lang_combo)
+        row.addWidget(self._kokoro_voice_box)
+        row.addWidget(self._edge_voice_box)
         row.addStretch()
         vbox.addLayout(row)
 
@@ -445,14 +498,18 @@ class MainWindow(QMainWindow):
         self._clause_spin = self._spin(0, 5, 0.05, 2, " s", "Extra pause after , ; :")
         self._paragraph_spin = self._spin(0, 10, 0.1, 1, " s", "Pause after each paragraph")
         self._chapter_spin = self._spin(0, 30, 0.5, 1, " s", "Pause at the end of each chapter")
+        # kokoro-onnx's own pauses within a paragraph
+        self._onnx_pauses_box = _hbox(QLabel("Sentence pause:"), self._sentence_spin, 16,
+                                      QLabel("Clause pause:"), self._clause_spin, 16)
         row = QHBoxLayout()
         row.addWidget(_fixed_label("Speed:", 110))
         row.addWidget(self._speed_spin)
-        for label, spin in [("Sentence pause:", self._sentence_spin), ("Clause pause:", self._clause_spin),
-                            ("Paragraph pause:", self._paragraph_spin), ("Chapter pause:", self._chapter_spin)]:
-            row.addSpacing(16)
+        row.addSpacing(16)
+        row.addWidget(self._onnx_pauses_box)
+        for label, spin in [("Paragraph pause:", self._paragraph_spin), ("Chapter pause:", self._chapter_spin)]:
             row.addWidget(QLabel(label))
             row.addWidget(spin)
+            row.addSpacing(16)
         row.addStretch()
         vbox.addLayout(row)
 
@@ -465,17 +522,6 @@ class MainWindow(QMainWindow):
         self._bitrate_combo.addItems(["64k", "96k", "128k", "192k"])
         self._bitrate_combo.setToolTip("AAC bitrate")
         self._bitrate_combo.currentIndexChanged.connect(self._save_settings)
-        self._provider_combo = QComboBox()
-        self._provider_combo.addItem("Default", "")
-        try:
-            import onnxruntime
-            for p in onnxruntime.get_available_providers():
-                if p != "AzureExecutionProvider":  # remote inference, not useful here
-                    self._provider_combo.addItem(p.replace("ExecutionProvider", ""), p)
-        except ImportError:
-            pass
-        self._provider_combo.setToolTip("ONNX Runtime execution provider (CPU, CUDA, DirectML, …)")
-        self._provider_combo.currentIndexChanged.connect(self._save_settings)
         self._titles_check = QCheckBox("Read chapter titles")
         self._titles_check.stateChanged.connect(self._save_settings)
         self._trim_check = QCheckBox("Trim silence")
@@ -488,9 +534,6 @@ class MainWindow(QMainWindow):
         row.addSpacing(16)
         row.addWidget(QLabel("Bitrate:"))
         row.addWidget(self._bitrate_combo)
-        row.addSpacing(16)
-        row.addWidget(QLabel("Provider:"))
-        row.addWidget(self._provider_combo)
         row.addSpacing(16)
         row.addWidget(self._titles_check)
         row.addWidget(self._trim_check)
@@ -684,6 +727,62 @@ class MainWindow(QMainWindow):
     def _update_blend_ui(self, *_):
         self._blend_spin.setEnabled(bool(self._blend_combo.currentData()))
 
+    def _engine(self) -> str:
+        return self._engine_combo.currentData()
+
+    def _on_engine_changed(self, *_):
+        self._update_engine_ui()
+        self._save_settings()
+
+    def _update_engine_ui(self):
+        engine = self._engine()
+        edge = engine == "edge"
+        self._kokoro_voice_box.setVisible(not edge)
+        self._edge_voice_box.setVisible(edge)
+        self._provider_box.setVisible(engine == "onnx")
+        self._onnx_pauses_box.setVisible(engine == "onnx")
+        self._trim_check.setVisible(engine == "onnx")
+        self._speed_spin.setToolTip("Reading speed" if edge else "Reading speed (kokoro-onnx accepts 0.5–2.0)")
+        if edge and self._edge_locale_combo.count() == 0:
+            self._populate_edge_voices()
+
+    def _populate_edge_voices(self):
+        """Fill the Edge language list (fetched once a week, cached otherwise)."""
+        try:
+            voices = edge_voices()
+        except Exception as e:
+            self._append_console(f"Couldn't fetch the Edge voice list (offline?): {e}\n")
+            voices = []
+        self._edge_voices = voices
+        locales = {v["Locale"]: v.get("LocaleName") or v["Locale"] for v in voices}
+        saved_locale, saved_voice = self._settings["edge_locale"], self._settings["edge_voice"]
+        locales.setdefault(saved_locale, saved_locale)
+        if not voices:
+            self._edge_voices = [{"ShortName": saved_voice, "Locale": saved_locale, "Gender": ""}]
+        combo = self._edge_locale_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for code, name in sorted(locales.items(), key=lambda kv: kv[1]):
+            combo.addItem(f"{name} ({code})", code)
+        _select_data(combo, saved_locale)
+        combo.blockSignals(False)
+        self._fill_edge_voice_combo(saved_voice)
+
+    def _fill_edge_voice_combo(self, select: str = ""):
+        locale = self._edge_locale_combo.currentData()
+        combo = self._edge_voice_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for v in self._edge_voices:
+            if v["Locale"] == locale:
+                combo.addItem(_edge_voice_label(v), v["ShortName"])
+        _select_data(combo, select)
+        combo.blockSignals(False)
+
+    def _on_edge_locale_changed(self, *_):
+        self._fill_edge_voice_combo()
+        self._save_settings()
+
     # ── Directory helpers ─────────────────────────────────────────────────────
 
     def _browse_dir(self, field: QLineEdit):
@@ -814,6 +913,8 @@ class MainWindow(QMainWindow):
         if dictionary and not os.path.isfile(dictionary):
             QMessageBox.warning(self, "Dictionary Missing", f"{dictionary} not found.")
             return False
+        if self._engine() != "onnx":
+            return True
         missing = [p for p in files if not os.path.isfile(p)]
         if missing:
             QMessageBox.warning(self, "Model Files Missing",
@@ -904,6 +1005,10 @@ class MainWindow(QMainWindow):
         text = self._sandbox_text.toPlainText()
         if not sample_paragraphs(text):
             QMessageBox.information(self, "No Text", "Type some text first.")
+            return
+        if self._engine() == "edge":
+            QMessageBox.information(self, "No Phonemes", "Edge voices don't expose phonemes. Use "
+                                    "'word = respelling' dictionary entries with them instead.")
             return
         if not self._check_model_files():
             return
@@ -1027,6 +1132,25 @@ def _fixed_label(text: str, width: int) -> QLabel:
     lbl = QLabel(text)
     lbl.setFixedWidth(width)
     return lbl
+
+
+def _hbox(*items) -> QWidget:
+    """Widgets (and int spacings) in a row, as one widget that can be shown or hidden."""
+    w = QWidget()
+    row = QHBoxLayout(w)
+    row.setContentsMargins(0, 0, 0, 0)
+    for item in items:
+        if isinstance(item, int):
+            row.addSpacing(item)
+        else:
+            row.addWidget(item)
+    return w
+
+
+def _edge_voice_label(v: dict) -> str:
+    """'en-US-AriaNeural' -> 'Aria  (Female)'."""
+    name = v["ShortName"].split("-", 2)[-1].removesuffix("Neural")
+    return f"{name}  ({v['Gender']})" if v.get("Gender") else name
 
 
 def _native(path: str) -> str:

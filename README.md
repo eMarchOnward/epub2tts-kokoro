@@ -56,7 +56,8 @@ The script manages volume mounts for the current directory and HuggingFace cache
 Run `epub2tts-kokoro --help` for the full list with defaults. The source can be an `.epub`, a `.txt`/`.md` file, or a folder of `.txt`/`.md` files (one book, files read in name order).
 
 * `--extract` / `--extract-name NAME` - extract an EPUB into a `Title - Author` folder with one `.txt` per chapter, instead of a single `.txt`
-* `--engine onnx|torch` - TTS engine (default: onnx, which uses [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) and ONNX Runtime; torch uses kokoro + PyTorch)
+* `--engine onnx|torch|edge` - TTS engine (default: onnx, which uses [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) and ONNX Runtime; torch uses kokoro + PyTorch; edge uses Microsoft Edge's online voices through [edge-tts](https://github.com/rany2/edge-tts) and needs internet)
+* `--edge-voice VOICE`, `--pitch HZ` - Edge voice (e.g. `en-GB-RyanNeural`; `--engine edge --list-voices` lists them) and pitch shift
 * `--speaker VOICE`, `--blend VOICE`, `--blend-amount PCT` - voice, optionally mixed with a second voice
 * `--lang CODE` - language (default: from the first letter of the speaker), `--speed N` - reading speed
 * `--sentence-pause SEC`, `--clause-pause SEC`, `--no-trim` - ONNX engine only
@@ -98,13 +99,14 @@ Use `--provider` to pick an ONNX Runtime execution provider (e.g. `DmlExecutionP
 `deactivate`
 </details>
 
-## 🖥️ GUI (Windows, ONNX engine)
+## 🖥️ GUI (Windows)
 
 1. `uv sync --extra gui`
 2. Put `kokoro-v1.0.onnx` and `voices-v1.0.bin` in `models/` ([download](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0))
 3. Run `.\epub2tts_gui.ps1` (or `uv run epub2tts_gui.py`)
 
 - Set the Inputs and Outputs dirs in **Settings**.
+- **Engine** picks Kokoro (local, ONNX or PyTorch) or Microsoft Edge's online voices (pick a language, then a voice).
 - Drop an EPUB on the window (or use **Extract EPUB…**) to extract it into `Inputs/<Title - Author>/` as one `.txt` per chapter, plus `cover.png` and `book.json`. Delete or edit chapter files before converting.
 - Click **Help** (or press F1) for a full guide, including how to write a pronunciation dictionary.
 - Use the **Sandbox** tab to try settings on a short text; samples go to `Outputs/samples` named after the settings.

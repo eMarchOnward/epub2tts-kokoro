@@ -111,7 +111,13 @@ tables) is stripped, and code blocks are skipped.</li>
 
 <h2 id="settings"><a name="settings"></a>Conversion settings</h2>
 <table>
-<tr><th>Voice</th><td>Voice names start with a language letter and a gender letter:
+<tr><th>Engine</th><td><b>Kokoro (ONNX Runtime)</b>: runs on this computer, the default.<br>
+<b>Kokoro (PyTorch)</b>: the same voices through PyTorch; slower on CPU, but can use a GPU.<br>
+<b>Microsoft Edge (online)</b>: Microsoft's neural voices, 300+ of them in over 70 languages,
+free and fast but sent over the internet, so it needs a connection. Pick a language, then a
+voice; <b>Pitch</b> raises or lowers it. Blending, the sentence/clause pauses and phoneme
+dictionary entries don't apply (respellings do).</td></tr>
+<tr><th>Voice</th><td>Kokoro voice names start with a language letter and a gender letter:
 <code>a</code> American English, <code>b</code> British English, <code>e</code> Spanish,
 <code>f</code> French, <code>h</code> Hindi, <code>i</code> Italian, <code>j</code> Japanese,
 <code>p</code> Brazilian Portuguese, <code>z</code> Mandarin; then <code>f</code> female or
@@ -123,7 +129,7 @@ create a new voice.</td></tr>
 language. Choosing British English with an American voice gives a British accent, for example.</td></tr>
 <tr><th>Speed</th><td>0.5× to 2.0×; 1.0 is natural.</td></tr>
 <tr><th>Sentence / clause pause</th><td>Extra silence after <code>. ! ?</code> and after
-<code>, ; :</code>.</td></tr>
+<code>, ; :</code> (ONNX engine only).</td></tr>
 <tr><th>Paragraph / chapter pause</th><td>Silence after each paragraph and at the end of
 each chapter.</td></tr>
 <tr><th>Output</th><td><b>M4B audiobook</b>: one file with chapter markers, best for
@@ -299,10 +305,16 @@ time) and the sentence/clause pauses.</td></tr>
 <code>phonemizer</code> and <code>espeakng-loader</code> packages, so no separate install is
 needed). It does no number normalisation, which is why years, decimals and money are spelled
 out before it sees them (with <code>num2words</code>).</td></tr>
-<tr><th>PyTorch + Misaki</th><td>The alternative engine, available from the command line with
-<code>--engine torch</code>: the original <code>kokoro</code> package, with Misaki, Kokoro's
+<tr><th>PyTorch + Misaki</th><td>The alternative Kokoro engine (<code>--engine torch</code> on
+the command line): the original <code>kokoro</code> package, with Misaki, Kokoro's
 own grapheme-to-phoneme library (dictionary-based, with spaCy and espeak-ng fallbacks). It's
 slower on CPU but can use CUDA, ROCm, Intel XPU and Apple MPS GPUs.</td></tr>
+<tr><th>edge-tts</th><td>Microsoft Edge's online "Read aloud" voices. Each paragraph is sent to
+Microsoft and comes back as 24 kHz MP3, which is decoded and handled like Kokoro's audio. Four
+paragraphs are requested at a time; a failed request is retried three times (after 2, 4 and
+8 seconds) before the conversion stops. Custom SSML is blocked by the service, which is why
+phoneme dictionary entries can't be used. The voice list is cached for a week in
+<code>%LOCALAPPDATA%\\epub2tts-kokoro</code>.</td></tr>
 <tr><th>Others</th><td><b>ebooklib</b>, <b>BeautifulSoup</b> and <b>lxml</b> read EPUBs;
 <b>NLTK</b> (punkt) splits sentences; <b>numpy</b> and <b>soundfile</b> handle audio;
 <b>ffmpeg</b> encodes AAC and writes chapter markers; <b>mutagen</b> embeds cover art;

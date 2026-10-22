@@ -15,8 +15,10 @@ TEXT_VERSION = 1
 class TtsSettings:
     model_path: str = ""          # onnx engine only
     voices_path: str = ""         # onnx engine only
-    engine: str = "onnx"          # "onnx" (kokoro-onnx) or "torch" (kokoro + PyTorch)
-    voice: str = "af_heart"
+    engine: str = "onnx"          # "onnx" (kokoro-onnx), "torch" (kokoro + PyTorch) or "edge"
+    voice: str = "af_heart"       # kokoro voice
+    edge_voice: str = "en-US-EmmaMultilingualNeural"
+    edge_pitch: int = 0           # Hz, edge only
     blend_voice: str = ""         # second voice to mix in ("" = none)
     blend_amount: float = 0.5     # share of blend_voice, 0..1
     lang: str = ""                # "" = derived from the voice name
@@ -32,18 +34,33 @@ class TtsSettings:
 
     @property
     def language(self) -> str:
+        if self.engine == "edge":
+            return "-".join(self.edge_voice.split("-")[:2]).lower()
         return self.lang or ONNX_LANGS.get(self.voice[:1], "en-us")
+
+    @property
+    def voice_label(self) -> str:
+        """The voice as it appears in output file names."""
+        return self.edge_voice if self.engine == "edge" else self.voice
 
     def audio_key(self) -> str:
         """Everything that changes the rendered audio, for cache invalidation."""
         d = asdict(self)
         d["model_path"] = Path(self.model_path).name
         del d["voices_path"], d["provider"]
+        for k in _EDGE_ONLY if self.engine != "edge" else _KOKORO_ONLY:
+            del d[k]
         d["text_version"] = TEXT_VERSION
         if self.dictionary:
             # Editing the dictionary should re-render, so key on its contents
             d["dictionary"] = hashlib.sha1(Path(self.dictionary).read_bytes()).hexdigest()
         return json.dumps(d, sort_keys=True)
+
+
+# Settings the other engines ignore, left out of audio_key so changing them doesn't re-render
+_EDGE_ONLY = ("edge_voice", "edge_pitch")
+_KOKORO_ONLY = ("model_path", "voice", "blend_voice", "blend_amount", "lang", "sentence_pause",
+                "clause_pause", "trim")
 
 
 # Short language tags for sample file names (us_adam rather than am_adam)
@@ -62,6 +79,15 @@ def _hundredths(seconds: float) -> str:
 
 def sample_stem(s: TtsSettings, paragraphs: int = 1) -> str:
     """File name describing the settings, e.g. us_adam_spd95_sp25s_cp10s."""
+    if s.engine == "edge":
+        parts = [f"edge_{s.edge_voice.removesuffix('Neural')}", f"spd{round(s.speed * 100)}"]
+        if s.edge_pitch:
+            parts.append(f"pitch{s.edge_pitch:+d}")
+        if paragraphs > 1:
+            parts.append(f"pp{_hundredths(s.paragraph_pause)}s")
+        if s.dictionary:
+            parts.append("dict")
+        return "_".join(parts)
     voice = _voice_abbr(s.voice)
     if s.blend_voice and s.blend_amount > 0:
         voice += f"+{_voice_abbr(s.blend_voice)}{round(s.blend_amount * 100)}"

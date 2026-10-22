@@ -160,8 +160,9 @@ def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m
 
     speaker = make_speaker(settings)
     n = len(book.chapters)
-    print(f"'{book.title}' – {n} chapter(s), voice {settings.voice}"
-          + (f" + {settings.blend_voice} {settings.blend_amount:.0%}" if settings.blend_voice else "")
+    print(f"'{book.title}' – {n} chapter(s), voice {settings.voice_label}"
+          + (f" + {settings.blend_voice} {settings.blend_amount:.0%}"
+             if settings.blend_voice and settings.engine != "edge" else "")
           + f", language {settings.language}, speed {settings.speed}")
 
     wavs = []
@@ -186,7 +187,7 @@ def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m
         wavs.append(wav)
 
     titles = [c.title for c in book.chapters]
-    base = safe_filename(f"{book.name} ({settings.voice})")
+    base = safe_filename(f"{book.name} ({settings.voice_label})")
     print("Encoding…")
     if mode == "chapters" and into_folder:
         outputs = []

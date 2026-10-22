@@ -2,15 +2,19 @@
 
 from ..settings import TtsSettings
 from .base import Speaker
+from .edge import EdgeSpeaker, edge_locale, edge_voices
 from .kokoro import OnnxSpeaker, TorchSpeaker, voice_names
 
 ENGINES = {
     "onnx": "Kokoro (ONNX Runtime)",
     "torch": "Kokoro (PyTorch)",
+    "edge": "Microsoft Edge (online)",
 }
 
 
 def make_speaker(settings: TtsSettings) -> Speaker:
+    if settings.engine == "edge":
+        return EdgeSpeaker(settings)
     if settings.engine == "torch":
         return TorchSpeaker(settings)
     return OnnxSpeaker(settings)
