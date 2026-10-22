@@ -271,7 +271,7 @@ class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
         return super()._get_help_string(action)
 
 def build_parser():
-    from .audiobook import OUTPUT_MODES
+    from .render import OUTPUT_MODES
 
     parser = argparse.ArgumentParser(
         prog="epub2tts-kokoro",
@@ -347,8 +347,11 @@ def build_parser():
 
 def main():
     from pathlib import Path
-    from .audiobook import (TtsSettings, epub_info, extract_epub, load_book, phonemize, render_book,
-                            render_sample, safe_filename, voice_names)
+    from .engines import phonemize, voice_names
+    from .model import safe_filename
+    from .render import render_book, render_sample
+    from .settings import TtsSettings
+    from .sources import epub_info, extract_epub, load_book
 
     parser = build_parser()
     args = parser.parse_args()

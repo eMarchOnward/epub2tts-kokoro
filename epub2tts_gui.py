@@ -18,11 +18,12 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QByteArray, QDir, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QFont, QKeySequence, QShortcut
 
-from epub2tts_kokoro.audiobook import (
-    OUTPUT_MODES, TEXT_SUFFIXES, Stopped, TtsSettings, epub_info, extract_epub, load_book,
-    make_speaker, render_book, render_sample, safe_filename, sample_paragraphs, sample_stem, voice_names,
-)
+from epub2tts_kokoro.engines import make_speaker, voice_names
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
+from epub2tts_kokoro.model import Stopped, safe_filename
+from epub2tts_kokoro.render import OUTPUT_MODES, render_book, render_sample, sample_paragraphs
+from epub2tts_kokoro.settings import TtsSettings, sample_stem
+from epub2tts_kokoro.sources import TEXT_SUFFIXES, epub_info, extract_epub, load_book
 from epub2tts_gui_help import HelpDialog
 
 APP_DIR = Path(__file__).resolve().parent

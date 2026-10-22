@@ -15,6 +15,7 @@ requires-python = ">=3.10,<3.13"
 dependencies = [
     "beautifulsoup4",
     "ebooklib",
+    "edge-tts>=7.3.1",  # Microsoft Edge online voices
     "kokoro>=0.9.4",
     "kokoro-onnx",
     "lxml",
@@ -27,6 +28,7 @@ dependencies = [
     "setuptools==79.0.1",
     "soundfile",
     "tqdm",
+    "trafilatura>=2.3.1",  # main text of web pages
     # misaki tries to pip-install this at runtime, which fails in uv venvs
     "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
 ]
@@ -37,5 +39,5 @@ gui = ["pyside6"]
 [project.scripts]
 epub2tts-kokoro = "epub2tts_kokoro:main"
 
-[tool.setuptools]
-packages = ["epub2tts_kokoro"]
+[tool.setuptools.packages.find]
+include = ["epub2tts_kokoro*"]
