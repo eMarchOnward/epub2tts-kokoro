@@ -9,32 +9,34 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFileDialog, QFileSystemModel, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog,
-    QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-    QSplitter, QTabWidget, QTreeView, QVBoxLayout, QWidget,
+    QDoubleSpinBox, QFileDialog, QFileSystemModel, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+    QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTreeView, QVBoxLayout,
+    QWidget,
 )
-from PySide6.QtCore import QByteArray, QDir, Qt, QThread, Signal, Slot
-from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtCore import QByteArray, QDir, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 
 from epub2tts_kokoro.engines import ENGINES, edge_voices, make_speaker, voice_names
+from epub2tts_kokoro.jobs import DONE, FAILED, QUEUED, RUNNING, Job, JobQueue
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
-from epub2tts_kokoro.model import Stopped, safe_filename
-from epub2tts_kokoro.render import OUTPUT_MODES, render_book, render_sample, sample_paragraphs
+from epub2tts_kokoro.model import safe_filename
+from epub2tts_kokoro.render import OUTPUT_MODES, render_sample, sample_paragraphs
 from epub2tts_kokoro.settings import TtsSettings, sample_stem
 from epub2tts_kokoro.sources import (
-    HTML_SUFFIXES, TEXT_SUFFIXES, Article, article_path, epub_info, extract_epub, fetch_article, load_book,
-    save_article,
+    HTML_SUFFIXES, TEXT_SUFFIXES, Article, article_path, epub_info, extract_epub, fetch_article, save_article,
 )
 from epub2tts_kokoro.sources.web import WEB_FOLDER
 from epub2tts_gui_help import HelpDialog
 
 APP_DIR = Path(__file__).resolve().parent
 SETTINGS_PATH = APP_DIR / "epub2tts_gui_settings.json"
+QUEUE_PATH = APP_DIR / "epub2tts_gui_queue.json"
 
 LANGUAGE_NAMES = {
     "a": ("en-us", "American English"),
@@ -88,17 +90,38 @@ if sys.platform == "win32":
 
 # ── Stdout capture ────────────────────────────────────────────────────────────
 
-class _StdoutCapture:
-    """Funnel print() output from the worker thread into a Qt signal."""
-    def __init__(self, signal: Signal):
-        self._signal = signal
+class _ThreadStdout:
+    """sys.stdout/stderr stand-in that sends each worker thread's print() output to its own
+    Qt signal, so several workers can run at once; other threads write to the real stdout."""
+    encoding = "utf-8"
+
+    def __init__(self, fallback):
+        self._fallback = fallback
+        self._signals: dict[int, Signal] = {}
+
+    def register(self, signal: Signal):
+        self._signals[threading.get_ident()] = signal
+
+    def unregister(self):
+        self._signals.pop(threading.get_ident(), None)
 
     def write(self, text: str):
-        if text:
-            self._signal.emit(text)
+        signal = self._signals.get(threading.get_ident())
+        if signal is not None:
+            if text:
+                signal.emit(text)
+        elif self._fallback is not None:  # None under pythonw
+            self._fallback.write(text)
 
     def flush(self):
-        pass
+        if self._fallback is not None:
+            self._fallback.flush()
+
+    def isatty(self) -> bool:
+        return False
+
+
+_STDOUT = _ThreadStdout(sys.__stdout__)
 
 
 # ── Worker thread ─────────────────────────────────────────────────────────────
@@ -116,8 +139,7 @@ class Worker(QThread):
         self.value   = None  # what func returned
 
     def run(self):
-        old_stdout, old_stderr = sys.stdout, sys.stderr
-        sys.stdout = sys.stderr = _StdoutCapture(self.output)
+        _STDOUT.register(self.output)
         try:
             self.value = self._func(*self._args, **self._kwargs)
             self.finished.emit()
@@ -125,7 +147,7 @@ class Worker(QThread):
             import traceback
             self.error.emit(traceback.format_exc())
         finally:
-            sys.stdout, sys.stderr = old_stdout, old_stderr
+            _STDOUT.unregister()
 
 
 # ── EPUB extract dialog ───────────────────────────────────────────────────────
@@ -307,12 +329,21 @@ class MainWindow(QMainWindow):
         self._on_done = None
         self._article_queue: list[str] = []
         self._articles_to_convert: list[Path] = []
+        self._fetcher: Worker | None = None
+        self._fetcher_source = ""
+        self._queue = JobQueue(QUEUE_PATH)
+        self._queue_running = False
+        self._queue_wanted = False
+        self._queue_ids: list[str] = []
 
         self.setAcceptDrops(True)
         self._build_ui()
         self._apply_settings_to_ui()
         self._restore_window_geometry()
         self._set_busy(False)
+        if waiting := self._queue.pending():
+            self._note(f"{waiting} job(s) waiting in the Queue – click Start there to convert "
+                                 "them.\n")
 
     # ── Settings ──────────────────────────────────────────────────────────────
 
@@ -631,7 +662,8 @@ class MainWindow(QMainWindow):
         row.addStretch()
 
         self._convert_btn = QPushButton("Convert Selected")
-        self._convert_btn.setToolTip("Convert the files/folders selected in the Inputs tab")
+        self._convert_btn.setToolTip("Add the files/folders selected in the Inputs tab to the Queue, "
+                                     "with the current settings, and start it")
         self._convert_btn.clicked.connect(self._start_convert)
         self._stop_btn = QPushButton("Stop")
         self._stop_btn.setToolTip("Stop after the current paragraph; re-run to resume")
@@ -661,8 +693,173 @@ class MainWindow(QMainWindow):
         self._left_tabs = QTabWidget()
         self._left_tabs.addTab(self._make_inputs_tab(), "Inputs")
         self._left_tabs.addTab(self._make_outputs_tab(), "Outputs")
+        self._queue_tab_index = self._left_tabs.addTab(self._make_queue_tab(), "Queue")
         self._left_tabs.addTab(self._make_sandbox_tab(), "Sandbox")
         return self._left_tabs
+
+    def _make_queue_tab(self) -> QWidget:
+        w = QWidget()
+        vbox = QVBoxLayout(w)
+        vbox.setContentsMargins(0, 4, 0, 0)
+        vbox.setSpacing(4)
+
+        self._queue_start_btn = QPushButton("Start")
+        self._queue_start_btn.setToolTip("Convert the waiting jobs, top to bottom")
+        self._queue_start_btn.clicked.connect(lambda: self._start_queue())
+        buttons = [self._queue_start_btn]
+        self._queue_buttons = {}
+        for key, label, tip in [("up", "▲", "Move up"), ("down", "▼", "Move down"),
+                                ("retry", "Retry", "Convert again from the start (finished chapters are reused)"),
+                                ("remove", "Remove", "Take off the queue (Del)"),
+                                ("clear", "Clear Finished", "Remove finished and failed jobs")]:
+            btn = QPushButton(label)
+            btn.setToolTip(tip)
+            if key in ("up", "down"):
+                btn.setFixedWidth(32)
+            btn.clicked.connect(lambda _=False, k=key: self._queue_action(k))
+            self._queue_buttons[key] = btn
+            buttons.append(btn)
+        top = QHBoxLayout()
+        top.addWidget(buttons[0])
+        top.addStretch()
+        for btn in buttons[1:]:
+            top.addWidget(btn)
+        vbox.addLayout(top)
+
+        table = self._queue_table = QTableWidget(0, 4)
+        table.setHorizontalHeaderLabels(["Name", "Voice", "Status", "Progress"])
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.verticalHeader().setVisible(False)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.verticalHeader().setDefaultSectionSize(24)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col, width in ((1, 150), (2, 110), (3, 90)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            table.setColumnWidth(col, width)
+        table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        table.customContextMenuRequested.connect(self._on_queue_context_menu)
+        table.doubleClicked.connect(lambda idx: self._open_job_output(self._job_at_row(idx.row())))
+        table.itemSelectionChanged.connect(self._update_queue_buttons)
+        QShortcut(QKeySequence.StandardKey.Delete, table, lambda: self._queue_action("remove"))
+        vbox.addWidget(table)
+
+        hint = QLabel("Convert Selected adds here  ·  each job keeps the settings it was added with  ·  "
+                      "double-click a finished job to play it")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setStyleSheet("color: gray; font-size: 10px;")
+        hint.setWordWrap(True)
+        vbox.addWidget(hint)
+
+        self._queue_timer = QTimer(self)
+        self._queue_timer.timeout.connect(self._refresh_queue)
+        self._queue_timer.start(500)
+        return w
+
+    def _job_at_row(self, row: int) -> Job | None:
+        item = self._queue_table.item(row, 0)
+        return self._queue.get(item.data(Qt.ItemDataRole.UserRole)) if item else None
+
+    def _selected_jobs(self) -> list[Job]:
+        rows = sorted({i.row() for i in self._queue_table.selectionModel().selectedRows()})
+        return [j for j in (self._job_at_row(r) for r in rows) if j is not None]
+
+    def _refresh_queue(self):
+        if not hasattr(self, "_queue_table"):
+            return
+        jobs = self._queue.snapshot()
+        table = self._queue_table
+        ids = [j.id for j in jobs]
+        if ids != self._queue_ids:
+            selected = {j.id for j in self._selected_jobs()}
+            table.setRowCount(len(jobs))
+            for row, job in enumerate(jobs):
+                for col in range(3):
+                    table.setItem(row, col, QTableWidgetItem())
+                bar = QProgressBar()
+                bar.setRange(0, 1000)
+                table.setCellWidget(row, 3, bar)
+            self._queue_ids = ids
+            table.clearSelection()
+            for row, job in enumerate(jobs):
+                if job.id in selected:
+                    table.selectRow(row)
+        for row, job in enumerate(jobs):
+            name, voice, status = table.item(row, 0), table.item(row, 1), table.item(row, 2)
+            name.setText(job.name)
+            name.setData(Qt.ItemDataRole.UserRole, job.id)
+            name.setToolTip(f"{_native(job.source)}\n→ {_native(job.out_dir)}"
+                            + "".join(f"\n{_native(o)}" for o in job.outputs))
+            s = job.tts_settings()
+            voice.setText(_edge_voice_label({"ShortName": s.edge_voice}) + " (edge)" if s.engine == "edge"
+                          else f"{s.voice} ({s.engine})")
+            voice.setToolTip(f"{s.voice_label}: {ENGINES.get(s.engine, s.engine)}, speed {s.speed}, "
+                             f"{OUTPUT_MODES.get(job.mode, job.mode)}, {job.bitrate}")
+            text = {QUEUED: "Waiting", RUNNING: "Running", DONE: "Done", FAILED: "Failed"}[job.status]
+            if job.status == RUNNING and job.message == "Encoding…":
+                text = "Encoding…"
+            elif job.status == QUEUED and job.message:
+                text = "Stopped"
+            status.setText(text)
+            status.setToolTip(job.message)
+            color = {DONE: "#2e7d32", FAILED: "#c62828"}.get(job.status)
+            status.setForeground(QColor(color) if color else self.palette().text().color())
+            bar = table.cellWidget(row, 3)
+            bar.setValue(round(job.progress * 1000))
+            bar.setFormat(f"{job.progress:.0%}")
+        waiting = sum(j.status in (QUEUED, RUNNING) for j in jobs)
+        self._left_tabs.setTabText(self._queue_tab_index, f"Queue ({waiting})" if waiting else "Queue")
+        self._queue_start_btn.setEnabled(not self._queue_running and any(j.status == QUEUED for j in jobs))
+        self._update_queue_buttons()
+
+    def _update_queue_buttons(self):
+        jobs = self._selected_jobs()
+        idle = [j for j in jobs if j.status != RUNNING]
+        self._queue_buttons["up"].setEnabled(len(jobs) == 1)
+        self._queue_buttons["down"].setEnabled(len(jobs) == 1)
+        self._queue_buttons["retry"].setEnabled(any(j.status in (DONE, FAILED) for j in idle))
+        self._queue_buttons["remove"].setEnabled(bool(idle))
+        self._queue_buttons["clear"].setEnabled(any(j.status in (DONE, FAILED) for j in self._queue.snapshot()))
+
+    def _queue_action(self, action: str):
+        jobs = self._selected_jobs()
+        if action == "clear":
+            self._queue.clear_finished()
+        elif action in ("up", "down") and len(jobs) == 1:
+            self._queue.move(jobs[0].id, -1 if action == "up" else 1)
+        elif action == "retry":
+            for job in jobs:
+                if job.status in (DONE, FAILED):
+                    self._queue.retry(job.id)
+            self._start_queue()
+        elif action == "remove":
+            for job in jobs:
+                self._queue.remove(job.id)
+        self._refresh_queue()
+
+    def _open_job_output(self, job: Job | None):
+        if job is not None and job.outputs:
+            out = Path(job.outputs[0])
+            self._open_file(out) if len(job.outputs) == 1 else self._reveal(out)
+
+    def _on_queue_context_menu(self, pos):
+        job = self._job_at_row(self._queue_table.indexAt(pos).row())
+        if job is None:
+            return
+        menu = QMenu(self)
+        if job.outputs:
+            menu.addAction("Play" if len(job.outputs) == 1 else "Show Files", lambda: self._open_job_output(job))
+            menu.addAction("Reveal Output in Explorer", lambda: self._reveal(Path(job.outputs[0])))
+        menu.addAction("Reveal Source in Explorer", lambda: self._reveal(Path(job.source)))
+        menu.addSeparator()
+        if job.status in (DONE, FAILED):
+            menu.addAction("Retry", lambda: self._queue_action("retry"))
+        if job.status != RUNNING:
+            menu.addAction("Remove", lambda: self._queue_action("remove"))
+        menu.exec(self._queue_table.viewport().mapToGlobal(pos))
 
     def _make_sandbox_tab(self) -> QWidget:
         w = QWidget()
@@ -847,7 +1044,7 @@ class MainWindow(QMainWindow):
         try:
             voices = edge_voices()
         except Exception as e:
-            self._append_console(f"Couldn't fetch the Edge voice list (offline?): {e}\n")
+            self._note(f"Couldn't fetch the Edge voice list (offline?): {e}\n")
             voices = []
         self._edge_voices = voices
         locales = {v["Locale"]: v.get("LocaleName") or v["Locale"] for v in voices}
@@ -931,7 +1128,7 @@ class MainWindow(QMainWindow):
         if path.suffix.lower() == ".epub":
             menu.addAction("Extract…", lambda: self._extract_epubs([path])).setEnabled(not busy)
         else:
-            menu.addAction("Convert Selected", self._start_convert).setEnabled(not busy)
+            menu.addAction("Convert Selected (add to Queue)", self._start_convert)
         if path.is_file():
             menu.addAction("Open", lambda: self._open_file(path))
         menu.addAction("Reveal in Explorer", lambda: self._reveal(path))
@@ -993,8 +1190,11 @@ class MainWindow(QMainWindow):
     # ── Web articles ──────────────────────────────────────────────────────────
 
     def _add_web_articles(self, sources: list[str] | None = None):
-        """Fetch each page in turn, letting the user review and save its article."""
-        if self._worker is not None:
+        """Fetch each page in turn, letting the user review and save its article.
+
+        Fetching has its own worker, so it works while the queue is converting.
+        """
+        if self._fetcher is not None:
             return
         inputs_dir = self._inputs_dir_field.text().strip()
         if not inputs_dir or not os.path.isdir(inputs_dir):
@@ -1025,7 +1225,21 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 print(f"[ERROR] {source}: {e}")
                 return e
-        self._run_worker(run, on_done=lambda result: self._review_article(source, result))
+        self._web_btn.setEnabled(False)
+        self._fetcher = Worker(run)
+        self._fetcher.output.connect(self._append_console)
+        self._fetcher.finished.connect(self._on_fetched)
+        self._fetcher.error.connect(self._on_fetched)
+        self._fetcher_source = source
+        self._fetcher.start()
+
+    @Slot()
+    def _on_fetched(self, *_):
+        result = self._fetcher.value
+        self._fetcher.wait()
+        self._fetcher = None
+        self._web_btn.setEnabled(True)
+        self._review_article(self._fetcher_source, result)
 
     def _review_article(self, source: str, result):
         if isinstance(result, Exception):
@@ -1038,7 +1252,7 @@ class MainWindow(QMainWindow):
                 except OSError as e:
                     QMessageBox.warning(self, "Couldn't Save", str(e))
                 else:
-                    self._append_console(f"Saved {path}\n")
+                    self._note(f"Saved {path}")
                     if dlg.convert_after:
                         self._articles_to_convert.append(path)
         self._next_article()
@@ -1072,9 +1286,7 @@ class MainWindow(QMainWindow):
         return not missing
 
     def _start_convert(self, *_, paths: list[Path] | None = None):
-        """Convert paths, or what's selected in the Inputs tab."""
-        if self._worker is not None:
-            return
+        """Queue paths, or what's selected in the Inputs tab, with the current settings."""
         self._save_settings()
         outputs_dir = self._settings["outputs_dir"]
         if not outputs_dir or not os.path.isdir(outputs_dir):
@@ -1090,27 +1302,20 @@ class MainWindow(QMainWindow):
         if not self._check_model_files():
             return
 
-        settings = self._tts_settings()
-        mode, bitrate = self._settings["output_mode"], self._settings["bitrate"]
-        stop_event = self._stop_event = threading.Event()
-
-        def run():
-            ensure_punkt()
-            for n, path in enumerate(paths, start=1):
-                print(f"\n=== [{n}/{len(paths)}] {path.name} ===")
-                t = time.time()
-                out_dir, into_folder = self._output_dir_for(path, Path(outputs_dir))
-                try:
-                    render_book(load_book(path), settings, out_dir, mode, bitrate, stop_event,
-                                into_folder)
-                except Stopped:
-                    print("Stopped. Finished chapters are kept – convert again to resume.")
-                    return
-                except Exception as e:
-                    print(f"[ERROR] {path.name}: {e}")
-                    continue
-                print(f"Done in {(time.time() - t) / 60:.1f} min")
-        self._run_worker(run)
+        settings = asdict(self._tts_settings())
+        added = 0
+        for path in paths:
+            out_dir, into_folder = self._output_dir_for(path, Path(outputs_dir))
+            job = Job(str(path), str(out_dir), settings, self._settings["output_mode"],
+                      self._settings["bitrate"], into_folder)
+            if self._queue.add(job):
+                added += 1
+            else:
+                self._note(f"{path.name} is already in the queue with these settings")
+        if added:
+            self._note(f"Added {added} to the queue")
+        self._refresh_queue()
+        self._start_queue()
 
     def _output_dir_for(self, path: Path, outputs_dir: Path) -> tuple[Path, bool]:
         """Mirror the source's subfolder of the Inputs dir under the Outputs dir.
@@ -1201,7 +1406,31 @@ class MainWindow(QMainWindow):
     def _stop(self):
         if self._stop_event is not None:
             self._stop_event.set()
-            self._append_console("\nStopping after the current paragraph…\n")
+            self._queue_wanted = False
+            self._note("Stopping after the current paragraph…")
+
+    # ── Queue ─────────────────────────────────────────────────────────────────
+
+    def _start_queue(self):
+        """Run the queue now, or as soon as the current task (a sample, an extraction) ends."""
+        if self._queue_running or not self._queue.pending():
+            return
+        if self._worker is not None:
+            self._queue_wanted = True
+            return
+        stop_event = self._stop_event = threading.Event()
+        self._queue_running = True
+
+        def done(count):
+            self._queue_running = False
+            self._refresh_queue()
+            # Jobs added just as the last one finished: carry on with them
+            if not stop_event.is_set() and self._queue.pending():
+                self._start_queue()
+            elif count and not stop_event.is_set():
+                self._note("Queue finished.")
+        self._run_worker(lambda: self._queue.run(stop_event), on_done=done)
+        self._refresh_queue()
 
     # ── Worker management ─────────────────────────────────────────────────────
 
@@ -1215,6 +1444,12 @@ class MainWindow(QMainWindow):
         self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
         self._worker.start()
+
+    def _note(self, text: str):
+        """A message from the GUI itself, on its own line even mid-way through a worker's line."""
+        if self._console_view.document().lastBlock().text():
+            text = "\n" + text
+        self._append_console(text if text.endswith("\n") else text + "\n")
 
     @Slot(str)
     def _append_console(self, text: str):
@@ -1233,18 +1468,24 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         if on_done is not None:
             on_done(value)
+        if self._worker is None and self._queue_wanted:
+            self._queue_wanted = False
+            self._start_queue()
 
     @Slot(str)
     def _on_error(self, traceback_text: str):
         self._console_view.appendPlainText(f"\n[ERROR]\n{traceback_text}")
         self._on_done = None
-        self._article_queue = []
+        self._queue_running = False
         self._on_finished()
+        self._refresh_queue()
 
     def _set_busy(self, busy: bool):
-        for w in (self._convert_btn, self._sandbox_btn, self._phonemes_btn, self._extract_btn, self._web_btn):
+        # Convert Selected stays enabled: it only adds to the queue
+        for w in (self._sandbox_btn, self._phonemes_btn, self._extract_btn):
             w.setEnabled(not busy)
         self._stop_btn.setEnabled(busy and self._stop_event is not None)
+        self._refresh_queue()
 
     # ── Window-level drag-and-drop (EPUBs, web links, saved .html pages) ──────
 
@@ -1294,6 +1535,9 @@ class MainWindow(QMainWindow):
             if self._stop_event is not None:
                 self._stop_event.set()
             self._worker.wait(30000)
+        if self._fetcher is not None:
+            self._fetcher.wait(15000)
+        self._queue.save()
         self._settings["window_geometry"] = self.saveGeometry().toBase64().data().decode("ascii")
         self._save_settings()
         event.accept()
@@ -1362,6 +1606,7 @@ def _write_settings(settings: dict):
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
+    sys.stdout = sys.stderr = _STDOUT
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     win = MainWindow()

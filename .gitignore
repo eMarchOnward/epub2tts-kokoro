@@ -37,4 +37,5 @@ pip-log.txt
 models/
 output/
 epub2tts_gui_settings.json
+epub2tts_gui_queue.json
 !dictionary.example.txt

@@ -31,7 +31,8 @@ def _silence(seconds: float) -> np.ndarray:
     return np.zeros(int(max(seconds, 0) * SAMPLE_RATE), dtype=np.float32)
 
 
-def render_chapter(speaker: Speaker, chapter: Chapter, stop_event=None) -> np.ndarray:
+def render_chapter(speaker: Speaker, chapter: Chapter, stop_event=None, progress=None) -> np.ndarray:
+    """progress(paragraphs_done) is called as the chapter goes."""
     s = speaker.s
     parts = []
     # "# Title" is the heading the CLI's single-file EPUB export puts above "<book>, by <author>"
@@ -46,6 +47,8 @@ def render_chapter(speaker: Speaker, chapter: Chapter, stop_event=None) -> np.nd
         for audio in speaker.speak_many(chapter.paragraphs[start:start + step]):
             parts += [audio, _silence(s.paragraph_pause)]
         done = min(start + step, n)
+        if progress is not None:
+            progress(done)
         if done // 10 > reported // 10 and done < n:
             print(f"  {done}/{n} paragraphs")
             reported = done
@@ -145,12 +148,15 @@ def _encode_chapter(wav: Path, out_path: Path, book: Book, title: str, track: in
 # ── Whole book ───────────────────────────────────────────────────────────────
 
 def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m4b",
-                bitrate: str = "128k", stop_event=None, into_folder: bool = False) -> list[Path]:
+                bitrate: str = "128k", stop_event=None, into_folder: bool = False,
+                progress=None) -> list[Path]:
     """Render a book to audio. Chapters are cached so a stopped run resumes.
 
     into_folder: out_dir is the book's own folder (a single chapter file converted on its
     own), so per-chapter .m4a files go straight into it, named after the source file.
+    progress(fraction) is called as paragraphs are rendered, from 0 to 1.
     """
+    report = progress or (lambda fraction: None)
     if not book.chapters:
         raise ValueError(f"'{book.name}' has no text to read")
     out_dir = Path(out_dir)
@@ -166,9 +172,13 @@ def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m
           + f", language {settings.language}, speed {settings.speed}")
 
     wavs = []
+    # Progress counts paragraphs (plus each title), which tracks audio length well enough
+    total = sum(len(c.paragraphs) + 1 for c in book.chapters)
+    before = 0
     for i, ch in enumerate(book.chapters, start=1):
         if stop_event is not None and stop_event.is_set():
             raise Stopped()
+        report(before / total)
         key = hashlib.sha1("\n".join([settings.audio_key(), ch.title, *ch.paragraphs])
                            .encode("utf-8")).hexdigest()[:12]
         wav = work / f"{i:03d}_{key}.wav"
@@ -177,7 +187,8 @@ def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m
         else:
             print(f"[{i}/{n}] {ch.title} ({len(ch.paragraphs)} paragraphs)")
             t = time.time()
-            audio = render_chapter(speaker, ch, stop_event)
+            audio = render_chapter(speaker, ch, stop_event,
+                                   lambda done, before=before: report((before + 1 + done) / total))
             tmp = wav.with_suffix(".part.wav")
             sf.write(str(tmp), audio, SAMPLE_RATE, subtype="PCM_16")
             tmp.replace(wav)
@@ -185,6 +196,8 @@ def render_book(book: Book, settings: TtsSettings, out_dir: Path, mode: str = "m
             print(f"  {secs / 60:.1f} min of audio in {time.time() - t:.0f}s "
                   f"({secs / max(time.time() - t, 1e-6):.1f}× realtime)")
         wavs.append(wav)
+        before += len(ch.paragraphs) + 1
+    report(1.0)
 
     titles = [c.title for c in book.chapters]
     base = safe_filename(f"{book.name} ({settings.voice_label})")

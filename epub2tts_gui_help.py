@@ -47,7 +47,8 @@ the Inputs tab). Accept or change the folder name, which defaults to
 (cover page, table of contents, copyright, index, bibliography…) and fix anything odd.</li>
 <li>Try a voice and speed in the <b>Sandbox</b> tab.</li>
 <li>Select the book folder in the <b>Inputs</b> tab and click <b>Convert Selected</b>.
-Progress appears in the <b>Console</b>; the finished audiobook appears in the <b>Outputs</b> tab.</li>
+It's added to the <b>Queue</b> tab, which shows its progress (details in the <b>Console</b>); the
+finished audiobook appears in the <b>Outputs</b> tab.</li>
 </ol>
 
 <h2 id="window"><a name="window"></a>The window</h2>
@@ -63,6 +64,8 @@ and click <b>Convert Selected</b>. Double-click an EPUB to extract it, or a text
 in your editor. Right-click for more.</td></tr>
 <tr><th>Outputs tab</th><td>Your Outputs Dir. Double-click to play; right-click to reveal in
 Explorer or delete.</td></tr>
+<tr><th>Queue tab</th><td>Conversions waiting, running and finished. See
+<a href="#queue">Queue</a>.</td></tr>
 <tr><th>Sandbox tab</th><td>Speak a short text with the current settings. See
 <a href="#sandbox">Sandbox</a>.</td></tr>
 <tr><th>Console</th><td>Everything the program prints: progress, speed, warnings and errors.</td></tr>
@@ -169,9 +172,23 @@ GPU providers appear here only if a GPU build of ONNX Runtime is installed
 <tr><th>Trim silence</th><td>Trims the model's own silence where long sentences are split up.
 Usually best left on.</td></tr>
 </table>
+<h3 id="queue"><a name="queue"></a>Queue</h3>
+<p><b>Convert Selected</b> adds the selected files and folders to the <b>Queue</b> tab and starts
+it; you can keep adding while it runs, including web articles with <b>Save &amp; Convert</b>.</p>
+<ul>
+<li>Each job keeps the Conversion settings it was added with, so you can queue a book, change the
+voice, and queue it again. The same book with the same settings isn't added twice.</li>
+<li>Jobs run top to bottom. Use ▲/▼ to reorder, <b>Remove</b> (or Del) to take waiting jobs off,
+<b>Retry</b> to convert a finished or failed job again, and <b>Clear Finished</b> to tidy up.
+Hover over a failed job's status for the reason.</li>
+<li>Double-click a finished job to play it; right-click to reveal its output or source.</li>
+<li>The queue is saved in <code>epub2tts_gui_queue.json</code>. Jobs still waiting when you close
+the program are there next time: click <b>Start</b> to carry on.</li>
+</ul>
 <h3>Stopping and resuming</h3>
-<p><b>Stop</b> finishes the current paragraph and stops. Finished chapters are kept, so
-converting the same book again with the same settings resumes where it left off. Changing a
+<p><b>Stop</b> finishes the current paragraph and stops the queue; the job goes back to waiting.
+Finished chapters are kept, so <b>Start</b> (or converting the same book again with the same
+settings) resumes where it left off. Changing a
 chapter's text, the voice, the speed, the pauses or the dictionary re-renders the affected
 chapters. Rendered chapters are kept in <code>%TEMP%\\epub2tts-kokoro-work</code> until the
 book has been encoded.</p>
