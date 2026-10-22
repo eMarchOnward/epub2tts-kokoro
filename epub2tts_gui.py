@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """PySide6 GUI for epub2tts-kokoro (kokoro-onnx engine)."""
 
+import html
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFileDialog, QFileSystemModel, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+    QDoubleSpinBox, QFileDialog, QFileSystemModel, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog,
+    QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
     QSplitter, QTabWidget, QTreeView, QVBoxLayout, QWidget,
 )
 from PySide6.QtCore import QByteArray, QDir, Qt, QThread, Signal, Slot
@@ -23,7 +26,11 @@ from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
 from epub2tts_kokoro.model import Stopped, safe_filename
 from epub2tts_kokoro.render import OUTPUT_MODES, render_book, render_sample, sample_paragraphs
 from epub2tts_kokoro.settings import TtsSettings, sample_stem
-from epub2tts_kokoro.sources import TEXT_SUFFIXES, epub_info, extract_epub, load_book
+from epub2tts_kokoro.sources import (
+    HTML_SUFFIXES, TEXT_SUFFIXES, Article, article_path, epub_info, extract_epub, fetch_article, load_book,
+    save_article,
+)
+from epub2tts_kokoro.sources.web import WEB_FOLDER
 from epub2tts_gui_help import HelpDialog
 
 APP_DIR = Path(__file__).resolve().parent
@@ -106,12 +113,13 @@ class Worker(QThread):
         self._func   = func
         self._args   = args
         self._kwargs = kwargs
+        self.value   = None  # what func returned
 
     def run(self):
         old_stdout, old_stderr = sys.stdout, sys.stderr
         sys.stdout = sys.stderr = _StdoutCapture(self.output)
         try:
-            self._func(*self._args, **self._kwargs)
+            self.value = self._func(*self._args, **self._kwargs)
             self.finished.emit()
         except Exception:
             import traceback
@@ -157,6 +165,86 @@ class ExtractDialog(QDialog):
         note = "  (exists – files with the same names will be overwritten)" if target.exists() else ""
         self._target_label.setText(f"→ {target}{note}")
         self._ok_btn.setEnabled(bool(self._name_field.text().strip()))
+
+
+# ── Web article dialog ────────────────────────────────────────────────────────
+
+# Rough words per minute of speech at 1.0×, for the listening-time estimate
+WORDS_PER_MINUTE = 160
+
+
+class ArticleDialog(QDialog):
+    """Check and edit an extracted web article before it's saved to the Inputs dir."""
+
+    def __init__(self, article: Article, inputs_dir: Path, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Web Article")
+        self.resize(880, 720)
+        self._article = article
+        self._inputs_dir = inputs_dir
+        self.convert_after = False
+        vbox = QVBoxLayout(self)
+
+        url = html.escape(article.url)
+        source = QLabel(f'<a href="{url}">{url}</a>' if article.url.startswith("http") else url)
+        source.setOpenExternalLinks(True)
+        source.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        vbox.addWidget(source)
+
+        form = QFormLayout()
+        self._title_field = QLineEdit(article.title)
+        self._author_field = QLineEdit(article.author)
+        self._site_field = QLineEdit(article.site)
+        self._site_field.setToolTip(f"Folder under {WEB_FOLDER}\\ in the Inputs Dir")
+        for field in (self._title_field, self._site_field):
+            field.textChanged.connect(self._update)
+        form.addRow("Title:", self._title_field)
+        form.addRow("Author:", self._author_field)
+        form.addRow("Site:", self._site_field)
+        vbox.addLayout(form)
+
+        self._text = QPlainTextEdit(article.text)
+        self._text.setFont(QFont("Segoe UI", 10))
+        self._text.textChanged.connect(self._update)
+        vbox.addWidget(self._text, stretch=1)
+        hint = QLabel("Blank lines separate paragraphs. Delete anything that shouldn't be read "
+                      "(captions, sign-up boxes, reference lists).")
+        hint.setStyleSheet("color: gray; font-size: 10px;")
+        vbox.addWidget(hint)
+
+        self._target_label = QLabel()
+        self._target_label.setStyleSheet("color: gray; font-size: 10px;")
+        self._target_label.setWordWrap(True)
+        vbox.addWidget(self._target_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        self._save_btn = buttons.button(QDialogButtonBox.StandardButton.Save)
+        self._convert_btn = buttons.addButton("Save && Convert", QDialogButtonBox.ButtonRole.AcceptRole)
+        self._convert_btn.clicked.connect(lambda: setattr(self, "convert_after", True))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        vbox.addWidget(buttons)
+        self._update()
+
+    def article(self) -> Article:
+        return replace(self._article, title=self._title_field.text().strip(),
+                       author=self._author_field.text().strip(),
+                       site=self._site_field.text().strip() or self._article.site,
+                       text=self._text.toPlainText())
+
+    def target(self) -> Path:
+        return article_path(self.article(), self._inputs_dir)
+
+    def _update(self):
+        words = len(self._text.toPlainText().split())
+        target = self.target()
+        note = "  (exists – it will be replaced)" if target.exists() else ""
+        self._target_label.setText(f"{words:,} words, about {max(1, round(words / WORDS_PER_MINUTE))} min "
+                                   f"at 1.0×   → {target}{note}")
+        ok = bool(self._title_field.text().strip() and words)
+        self._save_btn.setEnabled(ok)
+        self._convert_btn.setEnabled(ok)
 
 
 # ── File tree (a directory shown with QFileSystemModel) ──────────────────────
@@ -216,6 +304,9 @@ class MainWindow(QMainWindow):
         self._stop_event: threading.Event | None = None
         self._help: HelpDialog | None = None
         self._edge_voices: list[dict] = []
+        self._on_done = None
+        self._article_queue: list[str] = []
+        self._articles_to_convert: list[Path] = []
 
         self.setAcceptDrops(True)
         self._build_ui()
@@ -633,9 +724,14 @@ class MainWindow(QMainWindow):
         extract_btn = QPushButton("Extract EPUB…")
         extract_btn.clicked.connect(self._browse_epub)
         self._extract_btn = extract_btn
+        self._web_btn = QPushButton("Add Web Article…")
+        self._web_btn.setToolTip("Save the main text of a web page to the Inputs Dir (Ctrl+L)")
+        self._web_btn.clicked.connect(lambda: self._add_web_articles())
+        QShortcut(QKeySequence("Ctrl+L"), self, lambda: self._add_web_articles())
         open_btn = QPushButton("Open Dir")
         open_btn.clicked.connect(lambda: self._open_dir(self._inputs_dir_field.text()))
         top.addWidget(extract_btn)
+        top.addWidget(self._web_btn)
         top.addStretch()
         top.addWidget(open_btn)
         vbox.addLayout(top)
@@ -645,7 +741,7 @@ class MainWindow(QMainWindow):
         self._inputs_tree.view.doubleClicked.connect(self._on_inputs_double_clicked)
         vbox.addWidget(self._inputs_tree)
 
-        hint = QLabel("Select files or book folders, then Convert Selected  ·  drop EPUBs anywhere to extract")
+        hint = QLabel("Select files or book folders, then Convert Selected  ·  drop EPUBs or web links anywhere")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet("color: gray; font-size: 10px;")
         vbox.addWidget(hint)
@@ -894,6 +990,59 @@ class MainWindow(QMainWindow):
                 extract_epub(epub_path, target)
         self._run_worker(run)
 
+    # ── Web articles ──────────────────────────────────────────────────────────
+
+    def _add_web_articles(self, sources: list[str] | None = None):
+        """Fetch each page in turn, letting the user review and save its article."""
+        if self._worker is not None:
+            return
+        inputs_dir = self._inputs_dir_field.text().strip()
+        if not inputs_dir or not os.path.isdir(inputs_dir):
+            QMessageBox.warning(self, "No Inputs Dir", "Set the Inputs Dir in Settings first.")
+            return
+        if not sources:
+            clip = QApplication.clipboard().text().strip()
+            source, ok = QInputDialog.getText(self, "Add Web Article", "Web page address:",
+                                              text=clip if re.match(r"^https?://\S+$", clip) else "")
+            if not ok or not source.strip():
+                return
+            sources = [source.strip()]
+        self._article_queue = list(sources)
+        self._articles_to_convert = []
+        self._next_article()
+
+    def _next_article(self):
+        if not self._article_queue:
+            if self._articles_to_convert:
+                paths, self._articles_to_convert = self._articles_to_convert, []
+                self._start_convert(paths=paths)
+            return
+        source = self._article_queue.pop(0)
+
+        def run():
+            try:
+                return fetch_article(source)
+            except Exception as e:
+                print(f"[ERROR] {source}: {e}")
+                return e
+        self._run_worker(run, on_done=lambda result: self._review_article(source, result))
+
+    def _review_article(self, source: str, result):
+        if isinstance(result, Exception):
+            QMessageBox.warning(self, "Couldn't Get the Article", f"{source}\n\n{result}")
+        elif result is not None:
+            dlg = ArticleDialog(result, Path(self._settings["inputs_dir"]), self)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                try:
+                    path = save_article(dlg.article(), dlg.target())
+                except OSError as e:
+                    QMessageBox.warning(self, "Couldn't Save", str(e))
+                else:
+                    self._append_console(f"Saved {path}\n")
+                    if dlg.convert_after:
+                        self._articles_to_convert.append(path)
+        self._next_article()
+
     # ── Conversion ────────────────────────────────────────────────────────────
 
     def _edit_dictionary(self):
@@ -922,7 +1071,8 @@ class MainWindow(QMainWindow):
                                 "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0")
         return not missing
 
-    def _start_convert(self):
+    def _start_convert(self, *_, paths: list[Path] | None = None):
+        """Convert paths, or what's selected in the Inputs tab."""
         if self._worker is not None:
             return
         self._save_settings()
@@ -930,7 +1080,7 @@ class MainWindow(QMainWindow):
         if not outputs_dir or not os.path.isdir(outputs_dir):
             QMessageBox.warning(self, "No Outputs Dir", "Set the Outputs Dir in Settings first.")
             return
-        paths = [p for p in self._inputs_tree.selected_paths()
+        paths = [p for p in (paths or self._inputs_tree.selected_paths())
                  if p.is_dir() or p.suffix.lower() in TEXT_SUFFIXES]
         if not paths:
             QMessageBox.information(self, "Nothing Selected",
@@ -1055,9 +1205,11 @@ class MainWindow(QMainWindow):
 
     # ── Worker management ─────────────────────────────────────────────────────
 
-    def _run_worker(self, func):
+    def _run_worker(self, func, on_done=None):
+        """Run func in the background; on_done(its return value) runs afterwards, unless it fails."""
         self._set_busy(True)
         self._console_view.appendPlainText("")   # blank line before each run
+        self._on_done = on_done
         self._worker = Worker(func)
         self._worker.output.connect(self._append_console)
         self._worker.finished.connect(self._on_finished)
@@ -1074,28 +1226,46 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_finished(self):
+        value = self._worker.value if self._worker is not None else None
+        on_done, self._on_done = self._on_done, None
         self._worker = None
         self._stop_event = None
         self._set_busy(False)
+        if on_done is not None:
+            on_done(value)
 
     @Slot(str)
     def _on_error(self, traceback_text: str):
         self._console_view.appendPlainText(f"\n[ERROR]\n{traceback_text}")
+        self._on_done = None
+        self._article_queue = []
         self._on_finished()
 
     def _set_busy(self, busy: bool):
-        for w in (self._convert_btn, self._sandbox_btn, self._phonemes_btn, self._extract_btn):
+        for w in (self._convert_btn, self._sandbox_btn, self._phonemes_btn, self._extract_btn, self._web_btn):
             w.setEnabled(not busy)
         self._stop_btn.setEnabled(busy and self._stop_event is not None)
 
-    # ── Window-level drag-and-drop (EPUBs) ────────────────────────────────────
+    # ── Window-level drag-and-drop (EPUBs, web links, saved .html pages) ──────
 
     @staticmethod
-    def _epub_paths_from_urls(urls) -> list[Path]:
-        return [Path(u.toLocalFile()) for u in urls if u.toLocalFile().lower().endswith(".epub")]
+    def _dropped(mime) -> tuple[list[Path], list[str]]:
+        """(EPUB paths, web pages) in a drag: links from a browser, .html files, or URL text."""
+        epubs, pages = [], []
+        for u in mime.urls() if mime.hasUrls() else []:
+            local = u.toLocalFile()
+            if local.lower().endswith(".epub"):
+                epubs.append(Path(local))
+            elif local.lower().endswith(HTML_SUFFIXES):
+                pages.append(local)
+            elif u.scheme() in ("http", "https"):
+                pages.append(u.toString())
+        if not epubs and not pages and mime.hasText():
+            pages = re.findall(r"https?://\S+", mime.text())
+        return epubs, pages
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls() and self._epub_paths_from_urls(event.mimeData().urls()):
+        if any(self._dropped(event.mimeData())):
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -1104,10 +1274,13 @@ class MainWindow(QMainWindow):
         self.dragEnterEvent(event)
 
     def dropEvent(self, event):
-        paths = self._epub_paths_from_urls(event.mimeData().urls())
-        if paths:
+        epubs, pages = self._dropped(event.mimeData())
+        if epubs or pages:
             event.acceptProposedAction()
-            self._extract_epubs(paths)
+        if epubs:
+            self._extract_epubs(epubs)
+        elif pages:
+            self._add_web_articles(list(dict.fromkeys(pages)))
 
     # ── Window lifecycle ──────────────────────────────────────────────────────
 

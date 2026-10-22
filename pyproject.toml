@@ -25,6 +25,7 @@ dependencies = [
     "numpy",
     "pillow",
     "pydub",
+    "readability-lxml>=0.9",  # second opinion on web pages trafilatura cuts short
     "setuptools==79.0.1",
     "soundfile",
     "tqdm",

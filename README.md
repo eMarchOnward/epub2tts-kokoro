@@ -53,7 +53,7 @@ The script manages volume mounts for the current directory and HuggingFace cache
 
 
 ## All options
-Run `epub2tts-kokoro --help` for the full list with defaults. The source can be an `.epub`, a `.txt`/`.md` file, or a folder of `.txt`/`.md` files (one book, files read in name order).
+Run `epub2tts-kokoro --help` for the full list with defaults. The source can be an `.epub`, a `.txt`/`.md` file, a folder of `.txt`/`.md` files (one book, files read in name order), or a web page (a URL or a saved `.html` file), whose article is saved as a `.md` in `--outdir` and then read.
 
 * `--extract` / `--extract-name NAME` - extract an EPUB into a `Title - Author` folder with one `.txt` per chapter, instead of a single `.txt`
 * `--engine onnx|torch|edge` - TTS engine (default: onnx, which uses [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) and ONNX Runtime; torch uses kokoro + PyTorch; edge uses Microsoft Edge's online voices through [edge-tts](https://github.com/rany2/edge-tts) and needs internet)
@@ -108,6 +108,7 @@ Use `--provider` to pick an ONNX Runtime execution provider (e.g. `DmlExecutionP
 - Set the Inputs and Outputs dirs in **Settings**.
 - **Engine** picks Kokoro (local, ONNX or PyTorch) or Microsoft Edge's online voices (pick a language, then a voice).
 - Drop an EPUB on the window (or use **Extract EPUB…**) to extract it into `Inputs/<Title - Author>/` as one `.txt` per chapter, plus `cover.png` and `book.json`. Delete or edit chapter files before converting.
+- Drop links from your browser on the window (or use **Add Web Article…**, Ctrl+L) to save a page's main text, without menus, ads or comments, as `Inputs/Web/<site>/<date> <title>.md`. Review and edit it first, then **Save** or **Save & Convert**. For pages that block downloads, save them from the browser and drop the `.html` file.
 - Click **Help** (or press F1) for a full guide, including how to write a pronunciation dictionary.
 - Use the **Sandbox** tab to try settings on a short text; samples go to `Outputs/samples` named after the settings.
 - Select `.txt`/`.md` files or book folders in the **Inputs** tab and click **Convert Selected**. `#` headings become chapters; Markdown syntax is stripped.

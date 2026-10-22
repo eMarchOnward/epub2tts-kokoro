@@ -279,7 +279,8 @@ def build_parser():
         formatter_class=_HelpFormatter,
     )
     parser.add_argument("sourcefile", nargs="?",
-                        help="EPUB to extract, or a .txt/.md file (or folder of them) to read")
+                        help="EPUB to extract, a .txt/.md file (or folder of them) to read, or a web "
+                             "page (URL or saved .html) whose article to read")
 
     g = parser.add_argument_group("EPUB extraction")
     g.add_argument("--extract", action="store_true",
@@ -356,7 +357,7 @@ def main():
     from .model import safe_filename
     from .render import render_book, render_sample
     from .settings import TtsSettings
-    from .sources import epub_info, extract_epub, load_book
+    from .sources import HTML_SUFFIXES, epub_info, extract_epub, fetch_article, load_book, save_article
 
     parser = build_parser()
     args = parser.parse_args()
@@ -412,6 +413,12 @@ def main():
     if not args.sourcefile:
         parser.error("sourcefile is required (unless using --sample or --list-voices)")
     source = Path(args.sourcefile)
+    if re.match(r"^https?://", args.sourcefile, re.IGNORECASE) or source.suffix.lower() in HTML_SUFFIXES:
+        # A web page: save its article as a .md beside the audio, then read that
+        article = fetch_article(args.sourcefile)
+        out_dir = Path(args.outdir or ".")
+        name = f"{article.date} {article.title}" if article.date else article.title
+        source = save_article(article, out_dir / f"{safe_filename(name, 110)}.md")
     if not source.exists():
         parser.error(f"{source} not found")
 

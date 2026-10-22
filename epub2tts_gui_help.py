@@ -17,14 +17,16 @@ a { color: #1a5fb4; }
 
 HELP_HTML = """
 <h1>epub2tts-kokoro</h1>
-<p>Turns EPUBs, text and Markdown files into audiobooks with the
+<p>Turns EPUBs, web articles, text and Markdown files into audiobooks with the
 <a href="https://huggingface.co/hexgrad/Kokoro-82M">Kokoro-82M</a> text-to-speech model,
-running locally on your own computer. Press <b>F1</b> to open this window at any time.</p>
+running locally on your own computer, or with Microsoft Edge's online voices. Press <b>F1</b> to
+open this window at any time.</p>
 
 <p><b>Contents:</b>
 <a href="#quick">Quick start</a> ·
 <a href="#window">The window</a> ·
 <a href="#epub">EPUBs</a> ·
+<a href="#web">Web articles</a> ·
 <a href="#text">Text and Markdown</a> ·
 <a href="#settings">Conversion settings</a> ·
 <a href="#sandbox">Sandbox</a> ·
@@ -93,6 +95,23 @@ name (and is read aloud if <i>Read chapter titles</i> is on)</li>
 <p>The EPUB must be DRM-free. Chapter titles come from the chapter's headings, then its
 table-of-contents entry, then a short ALL-CAPS first line; failing all of those you'll see an
 internal name like <code>Id160</code>, which you can rename.</p>
+
+<h2 id="web"><a name="web"></a>Web articles</h2>
+<p>Click <b>Add Web Article…</b> in the Inputs tab (or press <b>Ctrl+L</b>; a link on the
+clipboard is filled in for you), or drag links from your browser onto the window. Several
+links dropped at once are fetched one after another.</p>
+<ul>
+<li>Only the article is kept: menus, ads, comments, sign-up boxes, captions and trailing
+reference lists are dropped. Subheadings are read as short paragraphs, so an article is one
+chapter.</li>
+<li>A window shows what was found. Fix the title, author or site, and delete anything that
+shouldn't be read. <b>Save</b> writes
+<code>Inputs\\Web\\&lt;site&gt;\\&lt;date&gt; &lt;title&gt;.md</code> (plus the page's preview
+image as its cover); <b>Save &amp; Convert</b> also converts it straight away.</li>
+<li>Pages that block downloads, need a login or are built by JavaScript can't be fetched
+directly. Open them in your browser, save them with <b>Ctrl+S</b> (<i>Web Page, HTML only</i>)
+and drop the <code>.html</code> file onto the window instead.</li>
+</ul>
 
 <h2 id="text"><a name="text"></a>Text and Markdown files</h2>
 <p>Any <code>.txt</code> or <code>.md</code> file can be converted, not just extracted EPUBs:</p>
@@ -315,6 +334,9 @@ paragraphs are requested at a time; a failed request is retried three times (aft
 8 seconds) before the conversion stops. Custom SSML is blocked by the service, which is why
 phoneme dictionary entries can't be used. The voice list is cached for a week in
 <code>%LOCALAPPDATA%\\epub2tts-kokoro</code>.</td></tr>
+<tr><th>trafilatura + readability</th><td>Find a web page's main text. trafilatura is used
+first; readability (the algorithm behind Firefox's Reader View) is used instead when it finds
+clearly more text, which happens when an article is split up by adverts or teasers.</td></tr>
 <tr><th>Others</th><td><b>ebooklib</b>, <b>BeautifulSoup</b> and <b>lxml</b> read EPUBs;
 <b>NLTK</b> (punkt) splits sentences; <b>numpy</b> and <b>soundfile</b> handle audio;
 <b>ffmpeg</b> encodes AAC and writes chapter markers; <b>mutagen</b> embeds cover art;
