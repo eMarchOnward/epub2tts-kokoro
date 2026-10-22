@@ -1,6 +1,7 @@
 """The GUI's Help window (F1)."""
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTextBrowser, QVBoxLayout
 
 HELP_CSS = """
@@ -69,7 +70,11 @@ Explorer or delete.</td></tr>
 <tr><th>Sandbox tab</th><td>Speak a short text with the current settings. See
 <a href="#sandbox">Sandbox</a>.</td></tr>
 <tr><th>Console</th><td>Everything the program prints: progress, speed, warnings and errors.</td></tr>
+<tr><th>Theme</th><td>Next to Help: Light, Dark, or System to follow Windows.</td></tr>
 </table>
+<p>You can drop things anywhere on the window: EPUBs are extracted, web links and saved
+<code>.html</code> pages become web articles, and <code>.txt</code>/<code>.md</code> files or book
+folders are added to the Queue.</p>
 <p class="tip">Hover over any control for a short explanation.</p>
 
 <h2 id="epub"><a name="epub"></a>EPUBs</h2>
@@ -145,6 +150,8 @@ dictionary entries don't apply (respellings do).</td></tr>
 <code>p</code> Brazilian Portuguese, <code>z</code> Mandarin; then <code>f</code> female or
 <code>m</code> male. So <code>bf_emma</code> is a British English female voice. English voices
 are by far the best; <code>af_heart</code> and <code>af_bella</code> are good starting points.</td></tr>
+<tr><th>▶ (preview)</th><td>Speaks a sentence or two (the start of the Sandbox text) with the
+current settings and plays it in the program. Previews are kept, so replaying one is instant.</td></tr>
 <tr><th>Blend with</th><td>Mixes a second voice into the first, by the percentage given, to
 create a new voice.</td></tr>
 <tr><th>Language</th><td>How text is turned into sounds. <i>Auto</i> uses the voice's
@@ -371,8 +378,8 @@ for the dictionary's. Respellings are plain text substitutions.</li>
 <li><b>Caching:</b> each chapter's audio is stored as a WAV named after a hash of the chapter
 text and every setting that affects the sound (including the dictionary's contents), so only
 changed chapters are re-rendered.</li>
-<li><b>Command line:</b> everything here is also available from a terminal, plus the torch
-engine: run <code>uv run epub2tts-kokoro --help</code> in the program folder. For example
+<li><b>Command line:</b> everything here is also available from a terminal: run
+<code>uv run epub2tts-kokoro --help</code> in the program folder. For example
 <code>uv run epub2tts-kokoro "My Book" --speaker bf_emma --output-mode chapters</code>, or
 <code>--sample "Some text"</code>, <code>--phonemes "Some text"</code> and
 <code>--dictionary my_words.txt</code>.</li>
@@ -390,8 +397,7 @@ class HelpDialog(QDialog):
 
         self._browser = QTextBrowser()
         self._browser.setOpenExternalLinks(True)
-        self._browser.document().setDefaultStyleSheet(HELP_CSS)
-        self._browser.setHtml(HELP_HTML)
+        self.apply_palette()
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.close)
@@ -399,3 +405,11 @@ class HelpDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(self._browser)
         layout.addWidget(buttons)
+
+    def apply_palette(self):
+        """Pick link and note colours that suit the current (light or dark) theme."""
+        css = HELP_CSS
+        if self.palette().color(QPalette.ColorRole.Base).lightness() < 128:
+            css += "a { color: #7fb0f0; } .tip { color: #aaa; } h2 { border-bottom: 1px solid #555; }"
+        self._browser.document().setDefaultStyleSheet(css)
+        self._browser.setHtml(HELP_HTML)

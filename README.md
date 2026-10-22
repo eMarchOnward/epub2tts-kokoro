@@ -106,7 +106,8 @@ Use `--provider` to pick an ONNX Runtime execution provider (e.g. `DmlExecutionP
 3. Run `.\epub2tts_gui.ps1` (or `uv run epub2tts_gui.py`)
 
 - Set the Inputs and Outputs dirs in **Settings**.
-- **Engine** picks Kokoro (local, ONNX or PyTorch) or Microsoft Edge's online voices (pick a language, then a voice).
+- **Engine** picks Kokoro (local, ONNX or PyTorch) or Microsoft Edge's online voices (pick a language, then a voice). **▶** next to the voice plays a short preview.
+- Drop EPUBs, web links, `.html` pages, `.txt`/`.md` files or book folders anywhere on the window. Light/Dark/System theme is next to **Help**.
 - Drop an EPUB on the window (or use **Extract EPUB…**) to extract it into `Inputs/<Title - Author>/` as one `.txt` per chapter, plus `cover.png` and `book.json`. Delete or edit chapter files before converting.
 - Drop links from your browser on the window (or use **Add Web Article…**, Ctrl+L) to save a page's main text, without menus, ads or comments, as `Inputs/Web/<site>/<date> <title>.md`. Review and edit it first, then **Save** or **Save & Convert**. For pages that block downloads, save them from the browser and drop the `.html` file.
 - Click **Help** (or press F1) for a full guide, including how to write a pronunciation dictionary.

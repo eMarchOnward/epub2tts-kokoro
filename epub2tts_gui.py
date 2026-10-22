@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """PySide6 GUI for epub2tts-kokoro (kokoro-onnx engine)."""
 
+import hashlib
 import html
 import json
 import os
@@ -12,6 +13,7 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
+import soundfile as sf
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFileSystemModel, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
@@ -19,13 +21,13 @@ from PySide6.QtWidgets import (
     QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTreeView, QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import QByteArray, QDir, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QByteArray, QDir, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 
 from epub2tts_kokoro.engines import ENGINES, edge_voices, make_speaker, voice_names
 from epub2tts_kokoro.jobs import DONE, FAILED, QUEUED, RUNNING, Job, JobQueue
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
-from epub2tts_kokoro.model import safe_filename
+from epub2tts_kokoro.model import SAMPLE_RATE, WORK_ROOT, safe_filename
 from epub2tts_kokoro.render import OUTPUT_MODES, render_sample, sample_paragraphs
 from epub2tts_kokoro.settings import TtsSettings, sample_stem
 from epub2tts_kokoro.sources import (
@@ -33,10 +35,14 @@ from epub2tts_kokoro.sources import (
 )
 from epub2tts_kokoro.sources.web import WEB_FOLDER
 from epub2tts_gui_help import HelpDialog
+from epub2tts_gui_theme import THEMES, apply_theme, is_dark, status_colors
 
 APP_DIR = Path(__file__).resolve().parent
 SETTINGS_PATH = APP_DIR / "epub2tts_gui_settings.json"
 QUEUE_PATH = APP_DIR / "epub2tts_gui_queue.json"
+PREVIEW_DIR = WORK_ROOT / "previews"
+PREVIEW_TEXT = "Hello! This is how I sound reading your books and articles."
+PREVIEW_CHARS = 220
 
 LANGUAGE_NAMES = {
     "a": ("en-us", "American English"),
@@ -78,6 +84,7 @@ DEFAULT_SETTINGS: dict = {
     "sandbox_dir": "",
     "sandbox_format": "wav",
     "sandbox_play": True,
+    "theme": "system",
     "window_geometry": "",
     "splitter_sizes": [420, 780],
 }
@@ -335,6 +342,8 @@ class MainWindow(QMainWindow):
         self._queue_running = False
         self._queue_wanted = False
         self._queue_ids: list[str] = []
+        self._preview_btns: list[QPushButton] = []
+        self._player = None
 
         self.setAcceptDrops(True)
         self._build_ui()
@@ -377,6 +386,7 @@ class MainWindow(QMainWindow):
             "sandbox_format":  self._sandbox_format_combo.currentText(),
             "sandbox_play":    self._sandbox_play_check.isChecked(),
             "splitter_sizes":  self._splitter.sizes(),
+            "theme":           self._theme_combo.currentData(),
         })
 
     def _save_settings(self, *_):
@@ -416,6 +426,7 @@ class MainWindow(QMainWindow):
         self._sandbox_format_combo.setCurrentText(s["sandbox_format"])
         self._sandbox_play_check.setChecked(s["sandbox_play"])
         self._splitter.setSizes(s["splitter_sizes"])
+        _select_data(self._theme_combo, s["theme"])
         self._inputs_tree.set_root(s["inputs_dir"])
         self._outputs_tree.set_root(s["outputs_dir"])
         self._update_blend_ui()
@@ -580,8 +591,8 @@ class MainWindow(QMainWindow):
         self._pitch_spin.setFixedWidth(80)
         self._pitch_spin.setToolTip("Raise or lower the voice")
         self._pitch_spin.valueChanged.connect(self._save_settings)
-        self._edge_voice_box = _hbox(self._edge_locale_combo, self._edge_voice_combo, 16,
-                                     QLabel("Pitch:"), self._pitch_spin)
+        self._edge_voice_box = _hbox(self._edge_locale_combo, self._edge_voice_combo, self._preview_button(),
+                                     16, QLabel("Pitch:"), self._pitch_spin)
 
         # Row 1 (Kokoro): voice, blend, language
         self._voice_combo = QComboBox()
@@ -605,7 +616,8 @@ class MainWindow(QMainWindow):
         self._lang_combo.setToolTip("Language used to turn text into phonemes")
         self._lang_combo.currentIndexChanged.connect(self._save_settings)
 
-        self._kokoro_voice_box = _hbox(self._voice_combo, 16, QLabel("Blend with:"), self._blend_combo,
+        self._kokoro_voice_box = _hbox(self._voice_combo, self._preview_button(), 16, QLabel("Blend with:"),
+                                       self._blend_combo,
                                        self._blend_spin, 16, QLabel("Language:"), self._lang_combo)
         row = QHBoxLayout()
         row.addWidget(_fixed_label("Voice:", 110))
@@ -668,16 +680,90 @@ class MainWindow(QMainWindow):
         self._stop_btn = QPushButton("Stop")
         self._stop_btn.setToolTip("Stop after the current paragraph; re-run to resume")
         self._stop_btn.clicked.connect(self._stop)
+        self._convert_btn.setObjectName("primary")
         help_btn = QPushButton("Help")
         help_btn.setToolTip("How to use the program (F1)")
         help_btn.clicked.connect(self._show_help)
         QShortcut(QKeySequence.StandardKey.HelpContents, self, self._show_help)
+        self._theme_combo = QComboBox()
+        for key, label in THEMES.items():
+            self._theme_combo.addItem(label, key)
+        self._theme_combo.setToolTip("Light or dark window colours (System follows Windows)")
+        self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        QApplication.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
         row.addWidget(self._convert_btn)
         row.addWidget(self._stop_btn)
         row.addSpacing(8)
+        row.addWidget(self._theme_combo)
         row.addWidget(help_btn)
         vbox.addLayout(row)
         return box
+
+    # ── Voice preview ─────────────────────────────────────────────────────────
+
+    def _preview_button(self) -> QPushButton:
+        btn = QPushButton("▶")
+        btn.setFixedWidth(32)
+        btn.setToolTip("Hear this voice with the current settings (speaks the first paragraph of the "
+                       "Sandbox text)")
+        btn.clicked.connect(self._preview_voice)
+        self._preview_btns.append(btn)
+        return btn
+
+    def _preview_voice(self):
+        if self._worker is not None:
+            return
+        self._save_settings()
+        if not self._check_model_files():
+            return
+        settings = self._tts_settings()
+        text = (sample_paragraphs(self._sandbox_text.toPlainText())[:1] or [PREVIEW_TEXT])[0]
+        if len(text) > PREVIEW_CHARS:
+            # A sentence or two is enough to judge a voice
+            cut = text[:PREVIEW_CHARS]
+            end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+            text = cut[:end + 1] if end > 40 else cut.rsplit(" ", 1)[0] + "."
+        key = hashlib.sha1(f"{settings.audio_key()}\n{text}".encode("utf-8")).hexdigest()[:16]
+        path = PREVIEW_DIR / f"{key}.wav"
+        if path.exists():  # heard it before with these settings
+            self._play(path)
+            return
+
+        def run():
+            ensure_punkt()
+            audio = make_speaker(settings).speak(text)
+            PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+            sf.write(str(path), audio, SAMPLE_RATE, subtype="PCM_16")
+            return path
+        self._run_worker(run, on_done=self._play)
+
+    def _play(self, path: Path):
+        """Play a sound inside the program (previews), replacing whatever is playing."""
+        if self._player is None:
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+            self._player = QMediaPlayer(self)
+            self._player.setAudioOutput(QAudioOutput(self._player))
+        self._player.stop()
+        self._player.setSource(QUrl.fromLocalFile(str(path)))
+        self._player.play()
+
+    def _on_theme_changed(self, *_):
+        if self._loading:
+            return
+        self._settings["theme"] = self._theme_combo.currentData()
+        self._apply_theme()
+        self._save_settings()
+
+    def _on_system_theme_changed(self, *_):
+        if self._settings["theme"] == "system":
+            self._apply_theme()
+
+    def _apply_theme(self):
+        apply_theme(self._settings["theme"])
+        if self._help is not None:
+            self._help.apply_palette()
+        self._queue_ids = []  # repaint the status colours
+        self._refresh_queue()
 
     def _show_help(self):
         # Not modal, so it can stay open next to the main window
@@ -805,7 +891,7 @@ class MainWindow(QMainWindow):
                 text = "Stopped"
             status.setText(text)
             status.setToolTip(job.message)
-            color = {DONE: "#2e7d32", FAILED: "#c62828"}.get(job.status)
+            color = status_colors(is_dark(self._settings["theme"])).get(job.status)
             status.setForeground(QColor(color) if color else self.palette().text().color())
             bar = table.cellWidget(row, 3)
             bar.setValue(round(job.progress * 1000))
@@ -938,7 +1024,9 @@ class MainWindow(QMainWindow):
         self._inputs_tree.view.doubleClicked.connect(self._on_inputs_double_clicked)
         vbox.addWidget(self._inputs_tree)
 
-        hint = QLabel("Select files or book folders, then Convert Selected  ·  drop EPUBs or web links anywhere")
+        hint = QLabel("Select files or book folders, then Convert Selected  ·  drop EPUBs, web links or "
+                      "text files anywhere")
+        hint.setWordWrap(True)
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet("color: gray; font-size: 10px;")
         vbox.addWidget(hint)
@@ -1482,7 +1570,7 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool):
         # Convert Selected stays enabled: it only adds to the queue
-        for w in (self._sandbox_btn, self._phonemes_btn, self._extract_btn):
+        for w in (self._sandbox_btn, self._phonemes_btn, self._extract_btn, *self._preview_btns):
             w.setEnabled(not busy)
         self._stop_btn.setEnabled(busy and self._stop_event is not None)
         self._refresh_queue()
@@ -1490,20 +1578,25 @@ class MainWindow(QMainWindow):
     # ── Window-level drag-and-drop (EPUBs, web links, saved .html pages) ──────
 
     @staticmethod
-    def _dropped(mime) -> tuple[list[Path], list[str]]:
-        """(EPUB paths, web pages) in a drag: links from a browser, .html files, or URL text."""
-        epubs, pages = [], []
+    def _dropped(mime) -> tuple[list[Path], list[str], list[Path]]:
+        """(EPUBs, web pages, text files and folders) in a drag.
+
+        Web pages are links from a browser, saved .html files, or URLs dropped as text.
+        """
+        epubs, pages, texts = [], [], []
         for u in mime.urls() if mime.hasUrls() else []:
             local = u.toLocalFile()
             if local.lower().endswith(".epub"):
                 epubs.append(Path(local))
             elif local.lower().endswith(HTML_SUFFIXES):
                 pages.append(local)
+            elif local.lower().endswith(TEXT_SUFFIXES) or (local and os.path.isdir(local)):
+                texts.append(Path(local))
             elif u.scheme() in ("http", "https"):
                 pages.append(u.toString())
-        if not epubs and not pages and mime.hasText():
+        if not (epubs or pages or texts) and mime.hasText():
             pages = re.findall(r"https?://\S+", mime.text())
-        return epubs, pages
+        return epubs, pages, texts
 
     def dragEnterEvent(self, event):
         if any(self._dropped(event.mimeData())):
@@ -1515,13 +1608,15 @@ class MainWindow(QMainWindow):
         self.dragEnterEvent(event)
 
     def dropEvent(self, event):
-        epubs, pages = self._dropped(event.mimeData())
-        if epubs or pages:
+        epubs, pages, texts = self._dropped(event.mimeData())
+        if epubs or pages or texts:
             event.acceptProposedAction()
         if epubs:
             self._extract_epubs(epubs)
         elif pages:
             self._add_web_articles(list(dict.fromkeys(pages)))
+        elif texts:
+            self._start_convert(paths=texts)
 
     # ── Window lifecycle ──────────────────────────────────────────────────────
 
@@ -1608,7 +1703,7 @@ def _write_settings(settings: dict):
 def main():
     sys.stdout = sys.stderr = _STDOUT
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
+    apply_theme(_load_settings()["theme"])
     win = MainWindow()
     win.show()
     sys.exit(app.exec())
