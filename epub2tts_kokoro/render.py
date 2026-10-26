@@ -61,6 +61,17 @@ def sample_paragraphs(text: str) -> list[str]:
     return [p for p in paragraphs if any(c.isalnum() for c in p)]
 
 
+def speak_sample(settings: TtsSettings, text: str) -> np.ndarray:
+    """Speak a short text's paragraphs, with paragraph pauses between them."""
+    paragraphs = sample_paragraphs(text)
+    if not paragraphs:
+        raise ValueError("Nothing to say")
+    parts = []
+    for audio in make_speaker(settings).speak_many(paragraphs):
+        parts += [audio, _silence(settings.paragraph_pause)]
+    return np.concatenate(parts[:-1])
+
+
 def render_sample(settings: TtsSettings, text: str, out_dir: Path, fmt: str = "wav",
                   bitrate: str = "128k") -> Path:
     """Speak a short text to out_dir/<settings-based name>.<fmt> (wav, mp3 or m4a)."""
@@ -70,12 +81,7 @@ def render_sample(settings: TtsSettings, text: str, out_dir: Path, fmt: str = "w
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = unique_path(out_dir / f"{sample_stem(settings, len(paragraphs))}.{fmt}")
-
-    speaker = make_speaker(settings)
-    parts = []
-    for audio in speaker.speak_many(paragraphs):
-        parts += [audio, _silence(settings.paragraph_pause)]
-    audio = np.concatenate(parts[:-1])
+    audio = speak_sample(settings, text)
 
     if fmt == "wav":
         sf.write(str(out), audio, SAMPLE_RATE, subtype="PCM_16")

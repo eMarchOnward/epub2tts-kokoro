@@ -28,7 +28,7 @@ from epub2tts_kokoro.engines import ENGINES, edge_voices, make_speaker, voice_na
 from epub2tts_kokoro.jobs import DONE, FAILED, QUEUED, RUNNING, Job, JobQueue
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
 from epub2tts_kokoro.model import SAMPLE_RATE, WORK_ROOT, safe_filename
-from epub2tts_kokoro.render import OUTPUT_MODES, render_sample, sample_paragraphs
+from epub2tts_kokoro.render import OUTPUT_MODES, render_sample, sample_paragraphs, speak_sample
 from epub2tts_kokoro.settings import TtsSettings, sample_stem
 from epub2tts_kokoro.sources import (
     HTML_SUFFIXES, TEXT_SUFFIXES, Article, article_path, epub_info, extract_epub, fetch_article, save_article,
@@ -78,6 +78,7 @@ DEFAULT_SETTINGS: dict = {
     "read_titles": True,
     "provider": "",
     "dictionary": "",
+    "dictionary_dir": "",
     "output_mode": "m4b",
     "bitrate": "128k",
     "sandbox_text": "How shall we know the past, and how date it?",
@@ -378,7 +379,8 @@ class MainWindow(QMainWindow):
             "trim":            self._trim_check.isChecked(),
             "read_titles":     self._titles_check.isChecked(),
             "provider":        self._provider_combo.currentData() or "",
-            "dictionary":      self._dict_field.text().strip(),
+            "dictionary":      self._dict_combo.currentData() or "",
+            "dictionary_dir":  self._dict_dir_field.text().strip(),
             "output_mode":     self._mode_combo.currentData(),
             "bitrate":         self._bitrate_combo.currentText(),
             "sandbox_text":    self._sandbox_text.toPlainText(),
@@ -418,7 +420,11 @@ class MainWindow(QMainWindow):
         self._trim_check.setChecked(s["trim"])
         self._titles_check.setChecked(s["read_titles"])
         _select_data(self._provider_combo, s["provider"])
-        self._dict_field.setText(_native(s["dictionary"]))
+        if not s["dictionary_dir"] and s["dictionary"]:
+            # Settings from before the Dictionaries Dir: use the current dictionary's folder
+            s["dictionary_dir"] = str(Path(s["dictionary"]).parent)
+        self._dict_dir_field.setText(_native(s["dictionary_dir"]))
+        self._populate_dictionaries(s["dictionary"])
         _select_data(self._mode_combo, s["output_mode"])
         self._bitrate_combo.setCurrentText(s["bitrate"])
         self._sandbox_text.setPlainText(s["sandbox_text"])
@@ -509,30 +515,60 @@ class MainWindow(QMainWindow):
         vbox.addLayout(self._path_row("Voices File:", self._voices_field,
                                       lambda: self._browse_file(self._voices_field, "Voices (*.bin *.npz)")))
 
-        # Pronunciation dictionary
-        self._dict_field = QLineEdit()
-        self._dict_field.setPlaceholderText("(optional: 'word = /phonemes/' or 'word = respelling' per line)")
-        self._dict_field.editingFinished.connect(self._save_settings)
-        load_btn = QPushButton("Load…")
-        load_btn.setFixedWidth(70)
-        load_btn.clicked.connect(lambda: self._browse_file(self._dict_field, "Dictionary (*.txt);;All files (*)",
-                                                           str(APP_DIR / "dictionary.example.txt")))
+        # Pronunciation dictionaries: every .txt in the Dictionaries Dir
+        self._dict_dir_field = QLineEdit()
+        self._dict_dir_field.setPlaceholderText("(folder of dictionary .txt files: 'word = /phonemes/' or "
+                                                "'word = respelling' per line)")
+        self._dict_dir_field.editingFinished.connect(self._on_dict_dir_changed)
+        vbox.addLayout(self._path_row("Dictionaries Dir:", self._dict_dir_field, self._browse_dict_dir))
+
+        self._dict_combo = RefreshingComboBox(lambda: self._populate_dictionaries())
+        self._dict_combo.setToolTip("The pronunciation dictionary to use. The list is re-read from the "
+                                    "Dictionaries Dir each time it opens.")
+        self._dict_combo.currentIndexChanged.connect(self._save_settings)
         edit_btn = QPushButton("Edit")
-        edit_btn.setFixedWidth(50)
+        edit_btn.setFixedWidth(70)
         edit_btn.setToolTip("Open the dictionary in your text editor")
         edit_btn.clicked.connect(self._edit_dictionary)
-        clear_btn = QPushButton("Clear")
-        clear_btn.setFixedWidth(50)
-        clear_btn.setToolTip("Stop using a dictionary")
-        clear_btn.clicked.connect(lambda: (self._dict_field.clear(), self._save_settings()))
         row = QHBoxLayout()
         row.addWidget(_fixed_label("Dictionary:", 110))
-        row.addWidget(self._dict_field)
-        row.addWidget(load_btn)
+        row.addWidget(self._dict_combo, stretch=1)
         row.addWidget(edit_btn)
-        row.addWidget(clear_btn)
         vbox.addLayout(row)
         return box
+
+    def _populate_dictionaries(self, select: str | None = None):
+        """List the .txt files in the Dictionaries Dir, plus (none)."""
+        if select is None:
+            select = self._dict_combo.currentData() or ""
+        folder = self._dict_dir_field.text().strip()
+        files = []
+        if folder and os.path.isdir(folder):
+            files = sorted((p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() == ".txt"),
+                           key=lambda p: p.name.lower())
+        was_loading, self._loading = self._loading, True  # don't save while refilling
+        self._dict_combo.clear()
+        self._dict_combo.addItem("(none)", "")
+        for p in files:
+            self._dict_combo.addItem(p.stem, str(p))
+        if select and not any(Path(select) == p for p in files):
+            # Chosen before, but not in the folder (moved, or a different folder): keep it selectable
+            self._dict_combo.addItem(f"{Path(select).stem} ({_native(str(Path(select).parent))})", select)
+        self._dict_combo.setCurrentIndex(max(0, next(
+            (i for i in range(self._dict_combo.count()) if self._dict_combo.itemData(i)
+             and Path(self._dict_combo.itemData(i)) == Path(select)), 0)))
+        self._loading = was_loading
+
+    def _browse_dict_dir(self):
+        start = self._dict_dir_field.text().strip() or str(APP_DIR)
+        chosen = QFileDialog.getExistingDirectory(self, "Select Dictionaries Folder", start)
+        if chosen:
+            self._dict_dir_field.setText(_native(chosen))
+            self._on_dict_dir_changed()
+
+    def _on_dict_dir_changed(self):
+        self._populate_dictionaries()
+        self._save_settings()
 
     def _spin(self, lo, hi, step, decimals, suffix="", tip="") -> QDoubleSpinBox:
         spin = QDoubleSpinBox()
@@ -743,6 +779,7 @@ class MainWindow(QMainWindow):
             from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
             self._player = QMediaPlayer(self)
             self._player.setAudioOutput(QAudioOutput(self._player))
+            self._player.playbackStateChanged.connect(self._on_playback_changed)
         self._player.stop()
         self._player.setSource(QUrl.fromLocalFile(str(path)))
         self._player.play()
@@ -953,13 +990,6 @@ class MainWindow(QMainWindow):
         vbox.setContentsMargins(0, 4, 0, 0)
         vbox.setSpacing(4)
 
-        self._sandbox_text = QPlainTextEdit()
-        self._sandbox_text.setPlaceholderText("Type or paste text to try the current Conversion settings on.\n"
-                                              "Blank lines separate paragraphs.")
-        self._sandbox_text.setFont(QFont("Segoe UI", 10))
-        self._sandbox_text.textChanged.connect(self._update_sample_name)
-        vbox.addWidget(self._sandbox_text, stretch=1)
-
         self._sandbox_dir_field = QLineEdit()
         self._sandbox_dir_field.editingFinished.connect(self._save_settings)
         browse = QPushButton("Browse…")
@@ -979,7 +1009,11 @@ class MainWindow(QMainWindow):
         self._phonemes_btn = QPushButton("Show Phonemes")
         self._phonemes_btn.setToolTip("Print the phonemes the engine would speak (copy them into a dictionary)")
         self._phonemes_btn.clicked.connect(self._start_show_phonemes)
+        self._sandbox_listen_btn = QPushButton("▶ Play")
+        self._sandbox_listen_btn.setToolTip("Speak the text with the current settings without saving a file")
+        self._sandbox_listen_btn.clicked.connect(self._start_listen)
         self._sandbox_btn = QPushButton("Convert Sample")
+        self._sandbox_btn.setToolTip("Save the text as an audio file in the Save to folder")
         self._sandbox_btn.clicked.connect(self._start_sample)
         row = QHBoxLayout()
         row.addWidget(QLabel("Format:"))
@@ -988,6 +1022,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self._sandbox_play_check)
         row.addStretch()
         row.addWidget(self._phonemes_btn)
+        row.addWidget(self._sandbox_listen_btn)
         row.addWidget(self._sandbox_btn)
         vbox.addLayout(row)
 
@@ -995,6 +1030,13 @@ class MainWindow(QMainWindow):
         self._sample_name_label.setStyleSheet("color: gray; font-size: 10px;")
         self._sample_name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         vbox.addWidget(self._sample_name_label)
+
+        self._sandbox_text = QPlainTextEdit()
+        self._sandbox_text.setPlaceholderText("Type or paste text to try the current Conversion settings on.\n"
+                                              "Blank lines separate paragraphs.")
+        self._sandbox_text.setFont(QFont("Segoe UI", 10))
+        self._sandbox_text.textChanged.connect(self._update_sample_name)
+        vbox.addWidget(self._sandbox_text, stretch=1)
         return w
 
     def _make_inputs_tab(self) -> QWidget:
@@ -1348,10 +1390,11 @@ class MainWindow(QMainWindow):
     # ── Conversion ────────────────────────────────────────────────────────────
 
     def _edit_dictionary(self):
-        path = self._dict_field.text().strip()
+        path = self._dict_combo.currentData() or ""
         if not path:
             QMessageBox.information(self, "No Dictionary",
-                                    "Load a dictionary first (dictionary.example.txt is a good start).")
+                                    "Pick a dictionary first. Put .txt dictionaries in the Dictionaries Dir "
+                                    "(copy dictionary.example.txt from the program folder to start one).")
             return
         if not os.path.isfile(path):
             QMessageBox.warning(self, "Dictionary Missing", f"{path} not found.")
@@ -1360,7 +1403,7 @@ class MainWindow(QMainWindow):
 
     def _check_model_files(self) -> bool:
         files = [self._model_field.text().strip(), self._voices_field.text().strip()]
-        dictionary = self._dict_field.text().strip()
+        dictionary = self._dict_combo.currentData() or ""
         if dictionary and not os.path.isfile(dictionary):
             QMessageBox.warning(self, "Dictionary Missing", f"{dictionary} not found.")
             return False
@@ -1463,6 +1506,44 @@ class MainWindow(QMainWindow):
             for para in sample_paragraphs(text):
                 print(speaker.phonemes(para))
         self._run_worker(run)
+
+    def _start_listen(self):
+        """Speak the Sandbox text in the program without saving it; click again to stop."""
+        if self._is_playing():
+            self._player.stop()
+            return
+        if self._worker is not None:
+            return
+        self._save_settings()
+        text = self._sandbox_text.toPlainText()
+        if not sample_paragraphs(text):
+            QMessageBox.information(self, "No Text", "Type some text to play first.")
+            return
+        if not self._check_model_files():
+            return
+        settings = self._tts_settings()
+        key = hashlib.sha1(f"{settings.audio_key()}\n{text}".encode("utf-8")).hexdigest()[:16]
+        path = PREVIEW_DIR / f"sandbox_{key}.wav"
+        if path.exists():  # played before with these settings
+            self._play(path)
+            return
+
+        def run():
+            ensure_punkt()
+            audio = speak_sample(settings, text)
+            PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+            sf.write(str(path), audio, SAMPLE_RATE, subtype="PCM_16")
+            print(f"Playing {len(audio) / SAMPLE_RATE:.1f}s of audio")
+            return path
+        self._run_worker(run, on_done=self._play)
+
+    def _is_playing(self) -> bool:
+        from PySide6.QtMultimedia import QMediaPlayer
+        return (self._player is not None
+                and self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState)
+
+    def _on_playback_changed(self, *_):
+        self._sandbox_listen_btn.setText("■ Stop" if self._is_playing() else "▶ Play")
 
     def _start_sample(self):
         if self._worker is not None:
@@ -1570,7 +1651,8 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool):
         # Convert Selected stays enabled: it only adds to the queue
-        for w in (self._sandbox_btn, self._phonemes_btn, self._extract_btn, *self._preview_btns):
+        for w in (self._sandbox_btn, self._sandbox_listen_btn, self._phonemes_btn, self._extract_btn,
+                  *self._preview_btns):
             w.setEnabled(not busy)
         self._stop_btn.setEnabled(busy and self._stop_event is not None)
         self._refresh_queue()
@@ -1639,6 +1721,18 @@ class MainWindow(QMainWindow):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+class RefreshingComboBox(QComboBox):
+    """A combo box that calls refresh() just before its list opens."""
+
+    def __init__(self, refresh, parent=None):
+        super().__init__(parent)
+        self._refresh = refresh
+
+    def showPopup(self):
+        self._refresh()
+        super().showPopup()
+
 
 def _fixed_label(text: str, width: int) -> QLabel:
     lbl = QLabel(text)

@@ -54,8 +54,9 @@ finished audiobook appears in the <b>Outputs</b> tab.</li>
 
 <h2 id="window"><a name="window"></a>The window</h2>
 <table>
-<tr><th>Settings</th><td>Folders, model files and the optional pronunciation dictionary.
-Everything you change is saved automatically to <code>epub2tts_gui_settings.json</code>
+<tr><th>Settings</th><td>Folders, model files and the optional pronunciation dictionary:
+the <b>Dictionary</b> list shows every <code>.txt</code> file in the <b>Dictionaries Dir</b>,
+plus <i>(none)</i>. Everything you change is saved automatically to <code>epub2tts_gui_settings.json</code>
 next to the program.</td></tr>
 <tr><th>Conversion</th><td>Voice, speed, pauses and output format, used by both
 <b>Convert Selected</b> and the Sandbox. <b>Stop</b> stops after the current paragraph.</td></tr>
@@ -201,10 +202,12 @@ chapters. Rendered chapters are kept in <code>%TEMP%\\epub2tts-kokoro-work</code
 book has been encoded.</p>
 
 <h2 id="sandbox"><a name="sandbox"></a>Sandbox</h2>
-<p>Type or paste some text and click <b>Convert Sample</b> to hear it with the current
-Conversion settings: a quick way to compare voices, speeds and pauses, or to test a dictionary
-entry.</p>
+<p>Type or paste some text and click <b>▶ Play</b> to hear it with the current Conversion
+settings, or <b>Convert Sample</b> to save it as a file: a quick way to compare voices, speeds
+and pauses, or to test a dictionary entry.</p>
 <ul>
+<li><b>▶ Play</b> speaks the whole text inside the program without saving anything; click
+<b>■ Stop</b> to cut it short. Playing the same text with the same settings again is instant.</li>
 <li>Samples go to <code>&lt;Outputs Dir&gt;\\samples</code> unless you choose another folder
 in <b>Save to</b>.</li>
 <li>File names describe the settings, so samples are easy to compare: for example
@@ -241,18 +244,21 @@ the Console.</li>
 </ul>
 <h3>Making a dictionary</h3>
 <ol>
-<li>Click <b>Load…</b> on the Dictionary row and pick a <code>.txt</code> file, or start from
-<code>dictionary.example.txt</code> in the program folder (copy it first, so updates don't
-overwrite your changes).</li>
+<li>Set the <b>Dictionaries Dir</b> to a folder for your dictionaries and put a
+<code>.txt</code> file in it. A copy of <code>dictionary.example.txt</code> from the program
+folder is a good start (copy it, so updates don't overwrite your changes). One dictionary per
+book or subject works well, for example <code>dawkins.txt</code>.</li>
+<li>Pick it in the <b>Dictionary</b> list. The list is re-read each time you open it, so new
+files show up straight away.</li>
 <li>Click <b>Edit</b> to open it in your text editor.</li>
 <li>In the Sandbox, type a sentence containing the word and click <b>Show Phonemes</b>. The
 Console shows what the engine says now, for example <code>tˈɪktɑːlˌɪk</code>.</li>
 <li>Copy that into the dictionary between slashes and adjust it, or write a respelling.
 Save the file.</li>
-<li>Click <b>Show Phonemes</b> again to check, then <b>Convert Sample</b> to listen.
+<li>Click <b>Show Phonemes</b> again to check, then <b>▶ Play</b> to listen.
 The file is re-read every time, so there's no need to reload it.</li>
 </ol>
-<p><b>Clear</b> stops using the dictionary. Samples made with one get <code>_dict</code> in
+<p>Choose <i>(none)</i> to stop using a dictionary. Samples made with one get <code>_dict</code> in
 their names.</p>
 <h3>Phoneme symbols</h3>
 <p>Kokoro uses IPA. The most useful symbols:</p>
