@@ -63,11 +63,15 @@ next to the program.</td></tr>
 <tr><th>Inputs tab</th><td>Your Inputs Dir. Shows <code>.txt</code>, <code>.md</code> and
 <code>.epub</code> files and folders. Select one or more files or book folders (Ctrl/Shift-click)
 and click <b>Convert Selected</b>. Double-click an EPUB to extract it, or a text file to open it
-in your editor. Right-click for more.</td></tr>
+in your editor. Right-click for more, including <b>Delete…</b> for files and folders.</td></tr>
 <tr><th>Outputs tab</th><td>Your Outputs Dir. Double-click to play; right-click to reveal in
-Explorer or delete.</td></tr>
+Explorer or delete files and folders.</td></tr>
 <tr><th>Dictionaries tab</th><td>Your pronunciation dictionaries: create and edit them, and build
-entries by ear. See <a href="#dictionary">Pronunciation dictionary</a>.</td></tr>
+entries by ear; right-click one to delete it. See <a href="#dictionary">Pronunciation
+dictionary</a>.</td></tr>
+<tr><th>Deleting</th><td><b>Delete…</b> in the Inputs, Outputs and Dictionaries right-click
+menus moves things to the Recycle Bin, after asking, so they can be restored. Select several
+items (Ctrl/Shift-click) and right-click one of them to delete them all.</td></tr>
 <tr><th>Queue tab</th><td>Conversions waiting, running and finished. See
 <a href="#queue">Queue</a>.</td></tr>
 <tr><th>Sandbox tab</th><td>Speak a short text with the current settings. See

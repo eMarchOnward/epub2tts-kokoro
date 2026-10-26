@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTreeView, QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import QByteArray, QDir, QFileSystemWatcher, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QByteArray, QDir, QFile, QFileSystemWatcher, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 
 from epub2tts_kokoro.dictionary import NEW_DICTIONARY, entry_line, set_entry
@@ -1332,7 +1332,16 @@ class MainWindow(QMainWindow):
         menu.addAction("Edit", lambda: self._open_dictionary(path))
         menu.addAction("Use for Conversions", lambda: self._use_dictionary(path))
         menu.addAction("Reveal in Explorer", lambda: self._reveal(Path(path)))
+        menu.addSeparator()
+        menu.addAction("Delete…", lambda: self._delete_dictionary(path))
         menu.exec(self._dict_list.viewport().mapToGlobal(pos))
+
+    def _delete_dictionary(self, path: str):
+        if not self._delete_paths([Path(path)]):
+            return
+        if self._dict_combo.currentData() == path:  # it was in use: use none
+            _select_data(self._dict_combo, "")
+        self._populate_dictionaries()
 
     def _open_dictionary(self, path: str):
         if not path:
@@ -1671,6 +1680,9 @@ class MainWindow(QMainWindow):
         if path.is_file():
             menu.addAction("Open", lambda: self._open_file(path))
         menu.addAction("Reveal in Explorer", lambda: self._reveal(path))
+        menu.addSeparator()
+        targets = self._tree_targets(self._inputs_tree, path)
+        menu.addAction(_delete_label(targets), lambda: self._delete_paths(targets))
         menu.exec(self._inputs_tree.view.viewport().mapToGlobal(pos))
 
     def _on_outputs_context_menu(self, pos):
@@ -1681,15 +1693,46 @@ class MainWindow(QMainWindow):
         if path.is_file():
             menu.addAction("Play", lambda: self._open_file(path))
         menu.addAction("Reveal in Explorer", lambda: self._reveal(path))
-        if path.is_file():
-            menu.addSeparator()
-            menu.addAction("Delete…", lambda: self._delete_output(path))
+        menu.addSeparator()
+        targets = self._tree_targets(self._outputs_tree, path)
+        menu.addAction(_delete_label(targets), lambda: self._delete_paths(targets))
         menu.exec(self._outputs_tree.view.viewport().mapToGlobal(pos))
 
-    def _delete_output(self, path: Path):
-        if QMessageBox.question(self, "Delete File", f"Permanently delete {path.name}?") \
-                == QMessageBox.StandardButton.Yes:
-            path.unlink(missing_ok=True)
+    @staticmethod
+    def _tree_targets(tree: "DirTree", clicked: Path) -> list[Path]:
+        """What a right-click acts on: the selection if the clicked item is part of it, else that item."""
+        selected = tree.selected_paths()
+        return selected if clicked in selected else [clicked]
+
+    def _delete_paths(self, paths: list[Path]) -> bool:
+        """Move files and folders to the Recycle Bin, after asking. True if anything was deleted."""
+        paths = [p for p in paths if p.exists()]
+        # A file inside a folder that's also selected goes with the folder
+        paths = [p for p in paths if not any(q in p.parents for q in paths)]
+        if not paths:
+            return False
+        names = []
+        for p in paths[:10]:
+            if p.is_dir():
+                n = sum(1 for f in p.rglob("*") if f.is_file())
+                names.append(f"📁 {p.name}  ({n} file{'s' if n != 1 else ''})")
+            else:
+                names.append(p.name)
+        if len(paths) > 10:
+            names.append(f"…and {len(paths) - 10} more")
+        what = "this folder" if paths[0].is_dir() and len(paths) == 1 else \
+            "this file" if len(paths) == 1 else f"these {len(paths)} items"
+        if QMessageBox.question(self, "Delete", f"Move {what} to the Recycle Bin?\n\n" + "\n".join(names)) \
+                != QMessageBox.StandardButton.Yes:
+            return False
+        failed = [p for p in paths if not QFile.moveToTrash(str(p))]
+        if failed:
+            QMessageBox.warning(self, "Couldn't Delete", "Couldn't move to the Recycle Bin (in use, or no "
+                                "permission?):\n\n" + "\n".join(_native(str(p)) for p in failed))
+        done = len(paths) - len(failed)
+        if done:
+            self._note(f"Moved {done} item{'s' if done != 1 else ''} to the Recycle Bin")
+        return done > 0
 
     # ── EPUB extraction ───────────────────────────────────────────────────────
 
@@ -2173,6 +2216,10 @@ class RefreshingComboBox(QComboBox):
     def showPopup(self):
         self._refresh()
         super().showPopup()
+
+
+def _delete_label(paths: list[Path]) -> str:
+    return "Delete…" if len(paths) == 1 else f"Delete {len(paths)} Items…"
 
 
 def _fixed_label(text: str, width: int) -> QLabel:
