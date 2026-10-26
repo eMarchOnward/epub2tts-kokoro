@@ -141,6 +141,11 @@ tables) is stripped, and code blocks are skipped.</li>
 
 <h2 id="settings"><a name="settings"></a>Conversion settings</h2>
 <table>
+<tr><th>Preset</th><td>A saved set of the engine, model files, provider, voice and blend,
+language, Edge pitch, speed, the four pauses, Trim silence and Read chapter titles. Set them up,
+click <b>Save…</b> and give it a name (e.g. <i>Dawkins narration</i>); pick it from the list later
+to bring them all back. <i>(modified)</i> means something changed since; <b>Save…</b> with the same
+name updates the preset. The dictionary, output format and folders aren't part of a preset.</td></tr>
 <tr><th>Engine</th><td><b>Kokoro (ONNX Runtime)</b>: runs on this computer, the default.<br>
 <b>Kokoro (PyTorch)</b>: the same voices through PyTorch; slower on CPU, but can use a GPU.<br>
 <b>Microsoft Edge (online)</b>: Microsoft's neural voices, 300+ of them in over 70 languages,

@@ -81,6 +81,8 @@ DEFAULT_SETTINGS: dict = {
     "provider": "",
     "dictionary": "",
     "dictionary_dir": "",
+    "presets": {},
+    "preset": "",
     "output_mode": "m4b",
     "bitrate": "128k",
     "sandbox_text": "How shall we know the past, and how date it?",
@@ -91,6 +93,11 @@ DEFAULT_SETTINGS: dict = {
     "window_geometry": "",
     "splitter_sizes": [420, 780],
 }
+
+# What a preset holds: the engine, model, voice, speed and pause settings
+PRESET_KEYS = ("engine", "model_path", "voices_path", "provider", "voice", "blend_voice", "blend_amount",
+               "lang", "edge_locale", "edge_voice", "edge_pitch", "speed", "sentence_pause",
+               "clause_pause", "paragraph_pause", "chapter_pause", "trim", "read_titles")
 
 if sys.platform == "win32":
     import ctypes
@@ -399,6 +406,7 @@ class MainWindow(QMainWindow):
         self._collect_settings()
         _write_settings(self._settings)
         self._update_sample_name()
+        self._update_preset_state()
 
     def _apply_settings_to_ui(self):
         s = self._settings
@@ -438,8 +446,10 @@ class MainWindow(QMainWindow):
         self._inputs_tree.set_root(s["inputs_dir"])
         self._outputs_tree.set_root(s["outputs_dir"])
         self._update_blend_ui()
+        self._populate_presets()
         self._loading = False
         self._update_sample_name()
+        self._update_preset_state()
 
     def _restore_window_geometry(self):
         geom_b64 = self._settings.get("window_geometry", "")
@@ -608,12 +618,30 @@ class MainWindow(QMainWindow):
         self._provider_combo.setToolTip("ONNX Runtime execution provider (CPU, CUDA, DirectML, …)")
         self._provider_combo.currentIndexChanged.connect(self._save_settings)
         self._provider_box = _hbox(QLabel("Provider:"), self._provider_combo)
+        # Presets: named sets of the engine, model, voice, speed and pause settings
+        self._preset_combo = QComboBox()
+        self._preset_combo.setMinimumWidth(180)
+        self._preset_combo.setToolTip("Load a saved set of engine, model, voice, speed and pause settings")
+        self._preset_combo.activated.connect(self._on_preset_chosen)
+        self._preset_state = QLabel()
+        self._preset_state.setStyleSheet("color: gray;")
+        save_preset_btn = QPushButton("Save…")
+        save_preset_btn.setToolTip("Save the current engine, model, voice, speed and pause settings as a preset")
+        save_preset_btn.clicked.connect(self._save_preset)
+        delete_preset_btn = QPushButton("Delete")
+        delete_preset_btn.setToolTip("Delete the chosen preset")
+        delete_preset_btn.clicked.connect(self._delete_preset)
         row = QHBoxLayout()
         row.addWidget(_fixed_label("Engine:", 110))
         row.addWidget(self._engine_combo)
         row.addSpacing(16)
         row.addWidget(self._provider_box)
         row.addStretch()
+        row.addWidget(QLabel("Preset:"))
+        row.addWidget(self._preset_combo)
+        row.addWidget(self._preset_state)
+        row.addWidget(save_preset_btn)
+        row.addWidget(delete_preset_btn)
         vbox.addLayout(row)
 
         # Row 1 (Edge): language, voice, pitch
@@ -738,6 +766,67 @@ class MainWindow(QMainWindow):
         row.addWidget(help_btn)
         vbox.addLayout(row)
         return box
+
+    # ── Presets ───────────────────────────────────────────────────────────────
+
+    def _populate_presets(self):
+        presets = self._settings["presets"]
+        self._preset_combo.clear()
+        self._preset_combo.addItem("(none)" if presets else "(no presets yet)", "")
+        for name in sorted(presets, key=str.lower):
+            self._preset_combo.addItem(name, name)
+        _select_data(self._preset_combo, self._settings["preset"] if self._settings["preset"] in presets else "")
+
+    def _update_preset_state(self):
+        """Mark the chosen preset as modified when the settings no longer match it."""
+        name = self._settings["preset"]
+        preset = self._settings["presets"].get(name)
+        modified = preset is not None and any(self._settings.get(k) != v for k, v in preset.items())
+        self._preset_state.setText("(modified)" if modified else "")
+        self._preset_state.setToolTip("Settings changed since the preset was loaded. Save… with the same "
+                                      "name to update it." if modified else "")
+
+    def _on_preset_chosen(self, *_):
+        name = self._preset_combo.currentData() or ""
+        self._settings["preset"] = name
+        preset = self._settings["presets"].get(name)
+        if preset is not None:
+            self._collect_settings()
+            self._settings.update(preset)
+            self._loading = True  # applying sets every field: don't save half-way through
+            self._apply_settings_to_ui()
+            self._note(f"Preset: {name}")
+        _write_settings(self._settings)
+        self._update_preset_state()
+
+    def _save_preset(self):
+        self._save_settings()
+        name, ok = QInputDialog.getText(self, "Save Preset", "Preset name:", text=self._settings["preset"])
+        name = name.strip()
+        if not ok or not name:
+            return
+        presets = self._settings["presets"]
+        if name in presets and name != self._settings["preset"] and QMessageBox.question(
+                self, "Replace Preset", f"Replace the preset '{name}'?") != QMessageBox.StandardButton.Yes:
+            return
+        presets[name] = {k: self._settings[k] for k in PRESET_KEYS}
+        self._settings["preset"] = name
+        _write_settings(self._settings)
+        self._populate_presets()
+        self._update_preset_state()
+        self._note(f"Saved preset: {name}")
+
+    def _delete_preset(self):
+        name = self._preset_combo.currentData() or ""
+        if not name:
+            return
+        if QMessageBox.question(self, "Delete Preset", f"Delete the preset '{name}'?")                 != QMessageBox.StandardButton.Yes:
+            return
+        self._settings["presets"].pop(name, None)
+        self._settings["preset"] = ""
+        _write_settings(self._settings)
+        self._populate_presets()
+        self._update_preset_state()
 
     # ── Voice preview ─────────────────────────────────────────────────────────
 
