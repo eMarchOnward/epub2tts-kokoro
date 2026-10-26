@@ -127,8 +127,11 @@ def chap2text_epub(chap, item_id=None, toc=None, item_name=None):
         if sup.text.isdigit():
             sup.extract()
 
-    # Extract paragraphs
-    chapter_paragraphs = soup.find_all("p")
+    # Extract paragraphs: <p>s, plus quotes, list items etc. that hold their text directly
+    # (e.g. <blockquote>text</blockquote>), in document order. A block holding <p>s or other
+    # blocks is read through those instead, so nothing is read twice.
+    blocks = ["p", "blockquote", "li", "dd", "dt", "pre"]
+    chapter_paragraphs = [b for b in soup.find_all(blocks) if not b.find(blocks)]
     if not chapter_paragraphs:
         print(f"No <p> tags found in '{chapter_title_text or item_id}'. Trying <div>.")
         # Only the innermost divs, or nested ones would be read more than once
