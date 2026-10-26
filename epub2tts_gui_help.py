@@ -261,8 +261,8 @@ the Console.</li>
 <ol>
 <li>Set the <b>Dictionaries Dir</b> in Settings to a folder for your dictionaries. The tab lists
 every <code>.txt</code> file in it; ✓ marks the one used for conversions (also chosen with the
-<b>Dictionary</b> list in Settings, or <b>Use for Conversions</b>). Double-click a file to open it
-in your text editor.</li>
+<b>Dictionary</b> list in Settings, or right-click → <b>Use for Conversions</b>). Double-click a
+file to open it in your text editor.</li>
 <li>Click <b>New…</b> to create a dictionary, e.g. one per book or subject such as
 <code>dawkins</code>, or copy <code>dictionary.example.txt</code> from the program folder into the
 Dictionaries Dir.</li>
@@ -279,6 +279,22 @@ Entry line: change a symbol using the table below, or move the stress mark <code
 before the stressed vowel. ▶ After again to check.</li>
 <li>Click <b>Add to Dictionary</b> to add it to the dictionary selected in the list (it asks
 before replacing an existing entry for the word), or <b>Copy</b> to paste it in yourself.</li>
+</ol>
+<h3>Checking a word list</h3>
+<p>To go through many words at once, click <b>New from Word List…</b> (makes a new dictionary) or
+<b>Add Words…</b> (adds to the dictionary selected in the list).</p>
+<ol>
+<li>Paste the words, one per line or separated by commas, or click <b>Load File…</b> (another
+dictionary works too: its words are used). Add Words can leave out words the dictionary already
+has.</li>
+<li>Click <b>Start</b>. Each word is shown, and played if <b>Play each word as it comes up</b> is
+ticked; <b>▶ Play</b> plays it again.</li>
+<li>If it sounds right, click <b>Skip</b> (Alt+S): it stays out of the dictionary.</li>
+<li>If not, type how it should sound in <b>Sounds like</b> (stressed part in CAPITALS) and press
+Enter to hear it; or use <b>Get Phonemes</b> and edit the Entry line. When it's right, click
+<b>✓ Accept</b> (Alt+A): it's saved to the dictionary straight away and the next word comes up.</li>
+<li><b>◀ Back</b> returns to the previous word, and <b>Done</b> stops; everything accepted is
+already saved. A new dictionary is only created once you accept a word.</li>
 </ol>
 <p>Dictionary files are re-read every time, so there's no need to reload one after editing it.
 <b>Show Phonemes</b> in the Sandbox also prints the phonemes for a whole passage.</p>

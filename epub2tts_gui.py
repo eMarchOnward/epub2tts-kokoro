@@ -37,6 +37,7 @@ from epub2tts_kokoro.sources import (
 )
 from epub2tts_kokoro.sources.web import WEB_FOLDER
 from epub2tts_gui_help import HelpDialog
+from epub2tts_gui_wordlist import WordListDialog
 from epub2tts_gui_theme import THEMES, apply_theme, is_dark, status_colors
 
 APP_DIR = Path(__file__).resolve().parent
@@ -1211,15 +1212,20 @@ class MainWindow(QMainWindow):
         new_btn = QPushButton("New…")
         new_btn.setToolTip("Create an empty dictionary in the Dictionaries Dir")
         new_btn.clicked.connect(self._new_dictionary)
-        use_btn = QPushButton("Use for Conversions")
-        use_btn.setToolTip("Make the selected dictionary the one in Settings (marked ✓)")
-        use_btn.clicked.connect(lambda: self._use_dictionary(self._selected_dictionary()))
+        wordlist_btn = QPushButton("New from Word List…")
+        wordlist_btn.setToolTip("Make a dictionary by going through a list of words: listen to each, "
+                                "respell the ones that sound wrong")
+        wordlist_btn.clicked.connect(lambda: self._word_list(new=True))
+        add_words_btn = QPushButton("Add Words…")
+        add_words_btn.setToolTip("Go through a list of words and add the ones you respell to the selected "
+                                 "dictionary")
+        add_words_btn.clicked.connect(lambda: self._word_list(new=False))
         edit_btn = QPushButton("Edit")
         edit_btn.setToolTip("Open the selected dictionary in your text editor")
         edit_btn.clicked.connect(lambda: self._open_dictionary(self._selected_dictionary()))
         open_btn = QPushButton("Open Dir")
         open_btn.clicked.connect(lambda: self._open_dir(self._dict_dir_field.text()))
-        for b in (new_btn, use_btn, edit_btn):
+        for b in (new_btn, wordlist_btn, add_words_btn, edit_btn):
             top.addWidget(b)
         top.addStretch()
         top.addWidget(open_btn)
@@ -1356,6 +1362,33 @@ class MainWindow(QMainWindow):
             _select_data(self._dict_combo, path)
             self._populate_dict_list()
 
+    def _word_list(self, new: bool):
+        folder = self._dict_dir_field.text().strip()
+        if not folder or not os.path.isdir(folder):
+            QMessageBox.information(self, "No Dictionaries Dir",
+                                    "Choose a folder for your dictionaries first (Dictionaries Dir in Settings).")
+            self._browse_dict_dir()
+            folder = self._dict_dir_field.text().strip()
+            if not folder or not os.path.isdir(folder):
+                return
+        target = None
+        if not new:
+            target = self._selected_dictionary()
+            if not target:
+                QMessageBox.information(self, "No Dictionary", "Select the dictionary to add words to.")
+                return
+            target = Path(target)
+        dialog = WordListDialog(self, Path(folder), target)
+        dialog.exec()
+        if dialog.target is None or not dialog.target.exists():
+            return
+        self._populate_dictionaries()
+        if not self._dict_combo.currentData():  # nothing in use yet: use the new one
+            self._use_dictionary(str(dialog.target))
+        for i in range(self._dict_list.count()):
+            if Path(self._dict_list.item(i).data(Qt.ItemDataRole.UserRole)) == dialog.target:
+                self._dict_list.setCurrentRow(i)
+
     def _new_dictionary(self):
         folder = self._dict_dir_field.text().strip()
         if not folder or not os.path.isdir(folder):
@@ -1420,36 +1453,14 @@ class MainWindow(QMainWindow):
         return line
 
     def _entry_get_phonemes(self):
-        if self._worker is not None:
-            return
         word = self._entry_word.text().strip()
-        source = self._entry_sounds.text().strip() or word
         if not word:
             QMessageBox.information(self, "No Word", "Type the word first.")
             return
-        if self._engine() == "edge":
-            QMessageBox.information(self, "No Phonemes", "Edge voices don't use phonemes: keep the "
-                                    "sounds-like spelling as the entry instead.")
-            return
-        self._save_settings()
-        if not self._check_model_files():
-            return
-        settings = replace(self._tts_settings(), dictionary="")
-
-        def run():
-            ensure_punkt()
-            ps = _respelling_phonemes(make_speaker(settings), source)
-            print(f"{source} → /{ps}/")
-            return ps
-
-        def done(ps):
-            if ps:
-                self._entry_line.setText(f"{word} = /{ps}/")
-        self._run_worker(run, on_done=done)
+        source = self._entry_sounds.text().strip() or word
+        self.respelling_to_phonemes(source, lambda ps: self._entry_line.setText(f"{word} = /{ps}/"))
 
     def _entry_play(self, with_entry: bool):
-        if self._worker is not None:
-            return
         text = self._entry_test_text()
         if not text:
             QMessageBox.information(self, "No Word", "Type the word (or a test sentence) first.")
@@ -1457,21 +1468,58 @@ class MainWindow(QMainWindow):
         word = self._entry_word.text().strip()
         if word and not re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE):
             self._note(f"(The test sentence doesn't contain '{word}', so the entry won't change it.)")
-        settings = replace(self._tts_settings(), dictionary="")
+        line = None
         if with_entry:
             line = self._parsed_entry()
             if line is None:
                 return
+        self.speak_entry(text, line)
+
+    # Shared with the word list walkthrough
+
+    def respelling_to_phonemes(self, source: str, on_done) -> bool:
+        """Turn a respelling (or a word) into one word's phonemes; on_done(phonemes) gets them.
+
+        False if it couldn't start (busy, an Edge voice, missing model files).
+        """
+        if self._worker is not None:
+            return False
+        if self._engine() == "edge":
+            QMessageBox.information(self, "No Phonemes", "Edge voices don't use phonemes: keep the "
+                                    "sounds-like spelling as the entry instead.")
+            return False
+        self._save_settings()
+        if not self._check_model_files():
+            return False
+        settings = replace(self._tts_settings(), dictionary="")
+
+        def run():
+            ensure_punkt()
+            ps = _respelling_phonemes(make_speaker(settings), source)
+            print(f"{source} → /{ps}/")
+            return ps
+        self._run_worker(run, on_done=lambda ps: ps and on_done(ps))
+        return True
+
+    def speak_entry(self, text: str, line: str | None = None) -> bool:
+        """Speak text with no dictionary but the one entry line (if given), and play it.
+
+        False if it couldn't start (busy, missing model files).
+        """
+        if self._worker is not None:
+            return False
+        settings = replace(self._tts_settings(), dictionary="")
+        if line:
             PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
             test_dict = PREVIEW_DIR / "entry_test.txt"
             test_dict.write_text(line + "\n", encoding="utf-8")
             settings = replace(settings, dictionary=str(test_dict))
         self._save_settings()
         if not self._check_model_files():
-            return
+            return False
         key = hashlib.sha1(f"{settings.audio_key()}\n{text}".encode("utf-8")).hexdigest()[:16]
         path = PREVIEW_DIR / f"entry_{key}.wav"
-        label = "After" if with_entry else "Before"
+        label = "With entry" if line else "As is"
         show_phonemes = self._engine() != "edge"
 
         def run():
@@ -1484,6 +1532,7 @@ class MainWindow(QMainWindow):
                 sf.write(str(path), audio, SAMPLE_RATE, subtype="PCM_16")
             return path
         self._run_worker(run, on_done=self._play)
+        return True
 
     def _entry_copy(self):
         line = self._parsed_entry()
