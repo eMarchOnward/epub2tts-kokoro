@@ -213,8 +213,11 @@ book has been encoded.</p>
 settings, or <b>Convert Sample</b> to save it as a file: a quick way to compare voices, speeds
 and pauses, or to test a dictionary entry.</p>
 <ul>
-<li><b>▶ Play</b> speaks the whole text inside the program without saving anything; click
-<b>■ Stop</b> to cut it short. Playing the same text with the same settings again is instant.</li>
+<li><b>▶ Play</b> speaks the whole text inside the program without saving anything. Playing the
+same text with the same settings again is instant.</li>
+<li>While a sample is being made or played, a <b>■ Stop</b> button appears next to Convert Sample.
+It stops making the sample after the current paragraph (nothing is saved or played) and stops
+playback.</li>
 <li>Samples go to <code>&lt;Outputs Dir&gt;\\samples</code> unless you choose another folder
 in <b>Save to</b>.</li>
 <li>File names describe the settings, so samples are easy to compare: for example
@@ -222,7 +225,7 @@ in <b>Save to</b>.</li>
 sentence pause and a 0.10 s clause pause. A name that already exists gets
 <code>_2</code>, <code>_3</code>… added.</li>
 <li><b>Format</b>: <code>wav</code> (lossless), <code>mp3</code> or <code>m4a</code>.
-Tick <b>Play when done</b> to hear it straight away.</li>
+Tick <b>Play when done</b> to hear it straight away, inside the program.</li>
 <li><b>Show Phonemes</b> prints the sounds the engine would speak to the Console, without making
 audio. Use it to write dictionary entries.</li>
 </ul>

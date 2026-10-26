@@ -29,7 +29,7 @@ from epub2tts_kokoro.dictionary import NEW_DICTIONARY, entry_line, set_entry
 from epub2tts_kokoro.engines import ENGINES, edge_voices, make_speaker, voice_names
 from epub2tts_kokoro.jobs import DONE, FAILED, QUEUED, RUNNING, Job, JobQueue
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
-from epub2tts_kokoro.model import SAMPLE_RATE, WORK_ROOT, safe_filename
+from epub2tts_kokoro.model import SAMPLE_RATE, WORK_ROOT, Stopped, safe_filename
 from epub2tts_kokoro.render import OUTPUT_MODES, render_sample, sample_paragraphs, speak_sample
 from epub2tts_kokoro.settings import TtsSettings, sample_stem
 from epub2tts_kokoro.sources import (
@@ -354,6 +354,7 @@ class MainWindow(QMainWindow):
         self._queue_ids: list[str] = []
         self._preview_btns: list[QPushButton] = []
         self._player = None
+        self._sandbox_task = False  # the running worker is a Sandbox sample (its Stop shows)
 
         self.setAcceptDrops(True)
         self._build_ui()
@@ -1118,6 +1119,11 @@ class MainWindow(QMainWindow):
         row.addWidget(self._phonemes_btn)
         row.addWidget(self._sandbox_listen_btn)
         row.addWidget(self._sandbox_btn)
+        self._sandbox_stop_btn = QPushButton("■ Stop")
+        self._sandbox_stop_btn.setToolTip("Stop making the sample (after the current paragraph) and stop playing")
+        self._sandbox_stop_btn.clicked.connect(self._stop_sandbox)
+        self._sandbox_stop_btn.hide()
+        row.addWidget(self._sandbox_stop_btn)
         vbox.addLayout(row)
 
         self._sample_name_label = QLabel()
@@ -1911,10 +1917,7 @@ class MainWindow(QMainWindow):
         self._run_worker(run)
 
     def _start_listen(self):
-        """Speak the Sandbox text in the program without saving it; click again to stop."""
-        if self._is_playing():
-            self._player.stop()
-            return
+        """Speak the Sandbox text in the program without saving it."""
         if self._worker is not None:
             return
         self._save_settings()
@@ -1931,14 +1934,20 @@ class MainWindow(QMainWindow):
             self._play(path)
             return
 
+        stop_event = threading.Event()
+
         def run():
             ensure_punkt()
-            audio = speak_sample(settings, text)
+            try:
+                audio = speak_sample(settings, text, stop_event)
+            except Stopped:
+                print("Stopped.")
+                return None
             PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
             sf.write(str(path), audio, SAMPLE_RATE, subtype="PCM_16")
             print(f"Playing {len(audio) / SAMPLE_RATE:.1f}s of audio")
             return path
-        self._run_worker(run, on_done=self._play)
+        self._run_sandbox_worker(run, stop_event)
 
     def _is_playing(self) -> bool:
         from PySide6.QtMultimedia import QMediaPlayer
@@ -1946,7 +1955,29 @@ class MainWindow(QMainWindow):
                 and self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState)
 
     def _on_playback_changed(self, *_):
-        self._sandbox_listen_btn.setText("■ Stop" if self._is_playing() else "▶ Play")
+        self._update_sandbox_stop()
+
+    def _run_sandbox_worker(self, run, stop_event):
+        """Run a Sandbox task the Sandbox's Stop can cancel; plays the file it returns, if any."""
+        self._stop_event = stop_event
+        self._sandbox_task = True
+        self._run_worker(run, on_done=lambda path: path and self._play(path))
+        self._update_sandbox_stop()
+
+    def _update_sandbox_stop(self):
+        """Show the Sandbox's Stop while a sample is being made or anything is playing."""
+        busy = self._sandbox_task and self._worker is not None
+        self._sandbox_stop_btn.setVisible(busy or self._is_playing())
+        self._sandbox_stop_btn.setEnabled(not (busy and self._stop_event is not None
+                                               and self._stop_event.is_set()))
+
+    def _stop_sandbox(self):
+        if self._sandbox_task and self._stop_event is not None and not self._stop_event.is_set():
+            self._stop_event.set()
+            self._note("Stopping after the current paragraph…")
+        if self._player is not None:
+            self._player.stop()
+        self._update_sandbox_stop()
 
     def _start_sample(self):
         if self._worker is not None:
@@ -1965,15 +1996,19 @@ class MainWindow(QMainWindow):
         settings = self._tts_settings()
         fmt, bitrate = self._settings["sandbox_format"], self._settings["bitrate"]
         play = self._settings["sandbox_play"]
+        stop_event = threading.Event()
 
         def run():
             ensure_punkt()
             t = time.time()
-            out = render_sample(settings, text, out_dir, fmt, bitrate)
+            try:
+                out = render_sample(settings, text, out_dir, fmt, bitrate, stop_event)
+            except Stopped:
+                print("Stopped – no sample saved.")
+                return None
             print(f"Done in {time.time() - t:.1f}s")
-            if play:
-                os.startfile(str(out))
-        self._run_worker(run)
+            return out if play else None  # played in the program, so Stop can stop it
+        self._run_sandbox_worker(run, stop_event)
 
     def _stop(self):
         if self._stop_event is not None:
@@ -2058,6 +2093,9 @@ class MainWindow(QMainWindow):
                   self._entry_phonemes_btn, self._entry_before_btn, self._entry_after_btn, *self._preview_btns):
             w.setEnabled(not busy)
         self._stop_btn.setEnabled(busy and self._stop_event is not None)
+        if not busy:
+            self._sandbox_task = False
+        self._update_sandbox_stop()
         self._refresh_queue()
 
     # ── Window-level drag-and-drop (EPUBs, web links, saved .html pages) ──────
