@@ -17,13 +17,15 @@ import soundfile as sf
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFileSystemModel, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
-    QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+    QPlainTextEdit, QProgressBar,
     QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTreeView, QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import QByteArray, QDir, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QByteArray, QDir, QFileSystemWatcher, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 
+from epub2tts_kokoro.dictionary import NEW_DICTIONARY, entry_line, set_entry
 from epub2tts_kokoro.engines import ENGINES, edge_voices, make_speaker, voice_names
 from epub2tts_kokoro.jobs import DONE, FAILED, QUEUED, RUNNING, Job, JobQueue
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
@@ -526,6 +528,7 @@ class MainWindow(QMainWindow):
         self._dict_combo.setToolTip("The pronunciation dictionary to use. The list is re-read from the "
                                     "Dictionaries Dir each time it opens.")
         self._dict_combo.currentIndexChanged.connect(self._save_settings)
+        self._dict_combo.activated.connect(lambda *_: self._populate_dict_list())
         edit_btn = QPushButton("Edit")
         edit_btn.setFixedWidth(70)
         edit_btn.setToolTip("Open the dictionary in your text editor")
@@ -558,6 +561,7 @@ class MainWindow(QMainWindow):
             (i for i in range(self._dict_combo.count()) if self._dict_combo.itemData(i)
              and Path(self._dict_combo.itemData(i)) == Path(select)), 0)))
         self._loading = was_loading
+        self._populate_dict_list()
 
     def _browse_dict_dir(self):
         start = self._dict_dir_field.text().strip() or str(APP_DIR)
@@ -816,6 +820,7 @@ class MainWindow(QMainWindow):
         self._left_tabs = QTabWidget()
         self._left_tabs.addTab(self._make_inputs_tab(), "Inputs")
         self._left_tabs.addTab(self._make_outputs_tab(), "Outputs")
+        self._left_tabs.addTab(self._make_dictionaries_tab(), "Dictionaries")
         self._queue_tab_index = self._left_tabs.addTab(self._make_queue_tab(), "Queue")
         self._left_tabs.addTab(self._make_sandbox_tab(), "Sandbox")
         return self._left_tabs
@@ -1098,6 +1103,315 @@ class MainWindow(QMainWindow):
         hint.setStyleSheet("color: gray; font-size: 10px;")
         vbox.addWidget(hint)
         return w
+
+    # ── Dictionaries tab ──────────────────────────────────────────────────────
+
+    def _make_dictionaries_tab(self) -> QWidget:
+        w = QWidget()
+        vbox = QVBoxLayout(w)
+        vbox.setContentsMargins(0, 4, 0, 0)
+        vbox.setSpacing(4)
+
+        top = QHBoxLayout()
+        new_btn = QPushButton("New…")
+        new_btn.setToolTip("Create an empty dictionary in the Dictionaries Dir")
+        new_btn.clicked.connect(self._new_dictionary)
+        use_btn = QPushButton("Use for Conversions")
+        use_btn.setToolTip("Make the selected dictionary the one in Settings (marked ✓)")
+        use_btn.clicked.connect(lambda: self._use_dictionary(self._selected_dictionary()))
+        edit_btn = QPushButton("Edit")
+        edit_btn.setToolTip("Open the selected dictionary in your text editor")
+        edit_btn.clicked.connect(lambda: self._open_dictionary(self._selected_dictionary()))
+        open_btn = QPushButton("Open Dir")
+        open_btn.clicked.connect(lambda: self._open_dir(self._dict_dir_field.text()))
+        for b in (new_btn, use_btn, edit_btn):
+            top.addWidget(b)
+        top.addStretch()
+        top.addWidget(open_btn)
+        vbox.addLayout(top)
+
+        self._dict_list = QListWidget()
+        self._dict_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._dict_list.customContextMenuRequested.connect(self._on_dict_list_context_menu)
+        self._dict_list.itemDoubleClicked.connect(
+            lambda item: self._open_dictionary(item.data(Qt.ItemDataRole.UserRole)))
+        self._dict_list.currentItemChanged.connect(self._update_entry_status)
+        vbox.addWidget(self._dict_list, stretch=1)
+        hint = QLabel("Double-click to edit · ✓ = used for conversions")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setStyleSheet("color: gray; font-size: 10px;")
+        vbox.addWidget(hint)
+
+        box = QGroupBox("Build an entry")
+        form = QFormLayout(box)
+        form.setContentsMargins(6, 4, 6, 6)
+        form.setSpacing(4)
+        self._entry_word = QLineEdit()
+        self._entry_word.setPlaceholderText("the word as written, e.g. Smolin")
+        self._entry_sounds = QLineEdit()
+        self._entry_sounds.setPlaceholderText("spell it how it sounds, e.g. smoh lin")
+        self._entry_sounds.setToolTip("A sounds-like spelling; put the stressed part in CAPITALS, e.g. "
+                                      "'fanner uh ZOH ik'. Leave it empty and click Get Phonemes to start "
+                                      "from how the word is said now.")
+        for f in (self._entry_word, self._entry_sounds):
+            f.textEdited.connect(self._on_entry_parts_edited)
+        self._entry_line = QLineEdit()
+        self._entry_line.setPlaceholderText("word = respelling   or   word = /phonemes/")
+        self._entry_line.setToolTip("The line that goes in the dictionary. You can edit it, e.g. to move a "
+                                    "stress mark ˈ in the phonemes.")
+        self._entry_line.setFont(QFont("Segoe UI", 10))
+        self._entry_phonemes_btn = QPushButton("Get Phonemes")
+        self._entry_phonemes_btn.setToolTip("Turn the sounds-like spelling (or the word itself) into exact "
+                                            "phonemes, which you can then fine-tune")
+        self._entry_phonemes_btn.clicked.connect(self._entry_get_phonemes)
+        self._entry_sentence = QLineEdit()
+        self._entry_sentence.setPlaceholderText("(optional) a sentence using the word, to hear it in context")
+        form.addRow("Word:", self._entry_word)
+        form.addRow("Sounds like:", self._entry_sounds)
+        form.addRow("Entry:", _hbox(self._entry_line, self._entry_phonemes_btn))
+        form.addRow("Test with:", self._entry_sentence)
+
+        self._entry_before_btn = QPushButton("▶ Before")
+        self._entry_before_btn.setToolTip("How it's said now, without any dictionary")
+        self._entry_before_btn.clicked.connect(lambda: self._entry_play(with_entry=False))
+        self._entry_after_btn = QPushButton("▶ After")
+        self._entry_after_btn.setToolTip("How it's said with this entry")
+        self._entry_after_btn.clicked.connect(lambda: self._entry_play(with_entry=True))
+        copy_btn = QPushButton("Copy")
+        copy_btn.setToolTip("Copy the entry, to paste into a dictionary yourself")
+        copy_btn.clicked.connect(self._entry_copy)
+        self._entry_add_btn = QPushButton("Add to Dictionary")
+        self._entry_add_btn.setToolTip("Add the entry to the selected dictionary (replacing the word's old "
+                                       "entry, if it has one)")
+        self._entry_add_btn.clicked.connect(self._entry_add)
+        form.addRow(_hbox(self._entry_before_btn, self._entry_after_btn, None, copy_btn, self._entry_add_btn))
+        self._entry_status = QLabel()
+        self._entry_status.setStyleSheet("color: gray; font-size: 10px;")
+        self._entry_status.setWordWrap(True)
+        form.addRow(self._entry_status)
+        vbox.addWidget(box)
+
+        self._dict_watcher = QFileSystemWatcher(self)
+        self._dict_watcher.directoryChanged.connect(lambda *_: self._populate_dictionaries())
+        return w
+
+    def _populate_dict_list(self):
+        """List the Dictionaries Dir's files, keeping the selection; ✓ marks the one in use."""
+        selected = self._selected_dictionary()
+        active = self._dict_combo.currentData() or ""
+        self._dict_list.blockSignals(True)
+        self._dict_list.clear()
+        for i in range(1, self._dict_combo.count()):  # skip (none)
+            path = self._dict_combo.itemData(i)
+            in_use = path == active
+            item = QListWidgetItem(("✓ " if in_use else "    ") + Path(path).name)
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            item.setToolTip(_native(path))
+            if in_use:
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+            self._dict_list.addItem(item)
+            if path == (selected or active):
+                self._dict_list.setCurrentItem(item)
+        self._dict_list.blockSignals(False)
+        folder = self._dict_dir_field.text().strip()
+        watched = self._dict_watcher.directories()
+        if watched != ([folder] if folder and os.path.isdir(folder) else []):
+            if watched:
+                self._dict_watcher.removePaths(watched)
+            if folder and os.path.isdir(folder):
+                self._dict_watcher.addPath(folder)
+        self._update_entry_status()
+
+    def _selected_dictionary(self) -> str:
+        item = self._dict_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else ""
+
+    def _on_dict_list_context_menu(self, pos):
+        item = self._dict_list.itemAt(pos)
+        if item is None:
+            return
+        path = item.data(Qt.ItemDataRole.UserRole)
+        menu = QMenu(self)
+        menu.addAction("Edit", lambda: self._open_dictionary(path))
+        menu.addAction("Use for Conversions", lambda: self._use_dictionary(path))
+        menu.addAction("Reveal in Explorer", lambda: self._reveal(Path(path)))
+        menu.exec(self._dict_list.viewport().mapToGlobal(pos))
+
+    def _open_dictionary(self, path: str):
+        if not path:
+            QMessageBox.information(self, "No Dictionary", "Select a dictionary in the list first.")
+        elif not os.path.isfile(path):
+            QMessageBox.warning(self, "Dictionary Missing", f"{path} not found.")
+        else:
+            os.startfile(path)
+
+    def _use_dictionary(self, path: str):
+        if path:
+            _select_data(self._dict_combo, path)
+            self._populate_dict_list()
+
+    def _new_dictionary(self):
+        folder = self._dict_dir_field.text().strip()
+        if not folder or not os.path.isdir(folder):
+            QMessageBox.information(self, "No Dictionaries Dir",
+                                    "Choose a folder for your dictionaries first (Dictionaries Dir in Settings).")
+            self._browse_dict_dir()
+            folder = self._dict_dir_field.text().strip()
+            if not folder or not os.path.isdir(folder):
+                return
+        name, ok = QInputDialog.getText(self, "New Dictionary", "Name (e.g. the book or subject):")
+        name = safe_filename(name.strip().removesuffix(".txt"), 80) if ok and name.strip() else ""
+        if not name:
+            return
+        path = Path(folder) / f"{name}.txt"
+        if path.exists():
+            QMessageBox.warning(self, "Already Exists", f"{path.name} already exists.")
+            return
+        path.write_text(NEW_DICTIONARY, encoding="utf-8")
+        self._populate_dictionaries()
+        if not self._dict_combo.currentData():  # nothing in use yet: use the new one
+            self._use_dictionary(str(path))
+        for i in range(self._dict_list.count()):
+            if Path(self._dict_list.item(i).data(Qt.ItemDataRole.UserRole)) == path:
+                self._dict_list.setCurrentRow(i)
+        self._note(f"Created {_native(str(path))}")
+
+    def _on_entry_parts_edited(self, *_):
+        word, sounds = self._entry_word.text().strip(), self._entry_sounds.text().strip()
+        # Lowercased: CAPITALS only mark stress for Get Phonemes, and "ZOH" might be read as letters
+        self._entry_line.setText(f"{word} = {sounds.lower()}" if word and sounds else "")
+        self._update_entry_status()
+
+    def _entry_target(self) -> str:
+        """The dictionary Add to Dictionary writes to: the selected one, else the one in use."""
+        return self._selected_dictionary() or self._dict_combo.currentData() or ""
+
+    def _update_entry_status(self, *_):
+        word, target = self._entry_word.text().strip(), self._entry_target()
+        if not target:
+            text = "Select a dictionary in the list (or click New…) to add entries to it."
+        else:
+            text = f"Adds to {Path(target).name}."
+            try:
+                old = entry_line(target, word) if word and os.path.isfile(target) else None
+            except (OSError, UnicodeDecodeError):
+                old = None
+            if old is not None:
+                text += f" It already has: {old.strip()}"
+        self._entry_status.setText(text)
+
+    def _entry_test_text(self) -> str:
+        return self._entry_sentence.text().strip() or self._entry_word.text().strip()
+
+    def _parsed_entry(self) -> str | None:
+        """The Entry line, if it's a valid dictionary line, else None (after saying why)."""
+        line = self._entry_line.text().strip()
+        word, _, value = line.partition("=")
+        if not word.strip() or not value.strip():
+            QMessageBox.information(self, "No Entry", "Type a word and how it sounds (or click Get Phonemes) "
+                                    "to make an entry like 'Smolin = smoh lin'.")
+            return None
+        return line
+
+    def _entry_get_phonemes(self):
+        if self._worker is not None:
+            return
+        word = self._entry_word.text().strip()
+        source = self._entry_sounds.text().strip() or word
+        if not word:
+            QMessageBox.information(self, "No Word", "Type the word first.")
+            return
+        if self._engine() == "edge":
+            QMessageBox.information(self, "No Phonemes", "Edge voices don't use phonemes: keep the "
+                                    "sounds-like spelling as the entry instead.")
+            return
+        self._save_settings()
+        if not self._check_model_files():
+            return
+        settings = replace(self._tts_settings(), dictionary="")
+
+        def run():
+            ensure_punkt()
+            ps = _respelling_phonemes(make_speaker(settings), source)
+            print(f"{source} → /{ps}/")
+            return ps
+
+        def done(ps):
+            if ps:
+                self._entry_line.setText(f"{word} = /{ps}/")
+        self._run_worker(run, on_done=done)
+
+    def _entry_play(self, with_entry: bool):
+        if self._worker is not None:
+            return
+        text = self._entry_test_text()
+        if not text:
+            QMessageBox.information(self, "No Word", "Type the word (or a test sentence) first.")
+            return
+        word = self._entry_word.text().strip()
+        if word and not re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE):
+            self._note(f"(The test sentence doesn't contain '{word}', so the entry won't change it.)")
+        settings = replace(self._tts_settings(), dictionary="")
+        if with_entry:
+            line = self._parsed_entry()
+            if line is None:
+                return
+            PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+            test_dict = PREVIEW_DIR / "entry_test.txt"
+            test_dict.write_text(line + "\n", encoding="utf-8")
+            settings = replace(settings, dictionary=str(test_dict))
+        self._save_settings()
+        if not self._check_model_files():
+            return
+        key = hashlib.sha1(f"{settings.audio_key()}\n{text}".encode("utf-8")).hexdigest()[:16]
+        path = PREVIEW_DIR / f"entry_{key}.wav"
+        label = "After" if with_entry else "Before"
+        show_phonemes = self._engine() != "edge"
+
+        def run():
+            ensure_punkt()
+            speaker = make_speaker(settings)
+            if show_phonemes:
+                print(f"{label}: {speaker.phonemes(text)}")
+            if not path.exists():  # heard before with these settings
+                audio = speaker.speak(text)
+                sf.write(str(path), audio, SAMPLE_RATE, subtype="PCM_16")
+            return path
+        self._run_worker(run, on_done=self._play)
+
+    def _entry_copy(self):
+        line = self._parsed_entry()
+        if line is not None:
+            QApplication.clipboard().setText(line)
+            self._note(f"Copied: {line}")
+
+    def _entry_add(self):
+        line = self._parsed_entry()
+        if line is None:
+            return
+        target = self._entry_target()
+        if not target:
+            QMessageBox.information(self, "No Dictionary", "Select a dictionary in the list (or click New…) "
+                                    "to add the entry to.")
+            return
+        word = line.partition("=")[0].strip()
+        try:
+            old = entry_line(target, word) if os.path.isfile(target) else None
+            if old is not None and old.strip() == line:
+                self._note(f"{Path(target).name} already has: {line}")
+                return
+            if old is not None and QMessageBox.question(
+                    self, "Replace Entry", f"{Path(target).name} already has:\n\n{old.strip()}\n\n"
+                                           f"Replace it with:\n\n{line}") != QMessageBox.StandardButton.Yes:
+                return
+            set_entry(target, line)
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            QMessageBox.warning(self, "Couldn't Add", f"{Path(target).name}: {e}")
+            return
+        self._note(f"{'Replaced' if old is not None else 'Added'} in {Path(target).name}: {line}")
+        self._update_entry_status()
 
     # ── Right panel ───────────────────────────────────────────────────────────
 
@@ -1652,7 +1966,7 @@ class MainWindow(QMainWindow):
     def _set_busy(self, busy: bool):
         # Convert Selected stays enabled: it only adds to the queue
         for w in (self._sandbox_btn, self._sandbox_listen_btn, self._phonemes_btn, self._extract_btn,
-                  *self._preview_btns):
+                  self._entry_phonemes_btn, self._entry_before_btn, self._entry_after_btn, *self._preview_btns):
             w.setEnabled(not busy)
         self._stop_btn.setEnabled(busy and self._stop_event is not None)
         self._refresh_queue()
@@ -1746,11 +2060,44 @@ def _hbox(*items) -> QWidget:
     row = QHBoxLayout(w)
     row.setContentsMargins(0, 0, 0, 0)
     for item in items:
-        if isinstance(item, int):
+        if item is None:
+            row.addStretch()
+        elif isinstance(item, int):
             row.addSpacing(item)
         else:
             row.addWidget(item)
     return w
+
+
+_IPA_VOWELS = set("aeiouyɑɐɒæɛɜɪʊʌəɚɝɔøœɘɵɤɯᵻ")
+
+
+def _respelling_phonemes(speaker, respelling: str) -> str:
+    """Phonemes for a respelling like 'fanner uh ZOH ik', joined into one word.
+
+    espeak stresses every word of a respelling, so only one stress is kept: on the part in
+    CAPITALS if there is one, else on the first part.
+    """
+    words = respelling.split()
+    stressed = next((i for i, wd in enumerate(words) if len(wd) > 1 and wd.isupper()), None)
+    ps = speaker.phonemes(" ".join(words).lower()).strip().strip(".,;:!?").strip()
+    parts = ps.split()
+    if len(parts) < 2:
+        return ps
+    def unstressed(p):  # an unstressed "uh" is a schwa
+        return p.replace("ˈ", "").replace("ˌ", "").replace("ʌ", "ə")
+
+    if stressed is None or len(parts) != len(words):
+        # Keep the first part as espeak stressed it, unstress the rest
+        return parts[0] + "".join(unstressed(p) for p in parts[1:])
+    out = []
+    for i, p in enumerate(parts):
+        p = p.replace("ˈ", "").replace("ˌ", "") if i == stressed else unstressed(p)
+        if i == stressed:
+            v = next((j for j, c in enumerate(p) if c in _IPA_VOWELS), 0)
+            p = p[:v] + "ˈ" + p[v:]
+        out.append(p)
+    return "".join(out)
 
 
 def _edge_voice_label(v: dict) -> str:

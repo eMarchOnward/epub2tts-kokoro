@@ -20,6 +20,40 @@ def load_dictionary(path: str) -> dict[str, str]:
     return entries
 
 
+def entry_line(path: str, word: str) -> str | None:
+    """The line holding word's entry in a dictionary file, if it has one."""
+    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        m = _DICT_LINE.match(re.sub(r"(^|\s)#.*$", "", raw).strip())
+        if m and m.group(1).strip().lower() == word.strip().lower():
+            return raw
+    return None
+
+
+def set_entry(path: str, line: str):
+    """Add a 'word = …' line to a dictionary file, replacing the word's old entry if it has one."""
+    m = _DICT_LINE.match(line.strip())
+    if not m:
+        raise ValueError("expected 'word = /phonemes/' or 'word = respelling'")
+    p = Path(path)
+    data = p.read_bytes().decode("utf-8-sig") if p.exists() else ""
+    nl = "\r\n" if "\r\n" in data else "\n"
+    lines = data.splitlines()
+    old = entry_line(path, m.group(1)) if data else None
+    if old is not None:
+        lines[lines.index(old)] = line.strip()
+    else:
+        lines.append(line.strip())
+    p.write_text(nl.join(lines) + nl, encoding="utf-8", newline="")
+
+
+NEW_DICTIONARY = """\
+# Pronunciation dictionary: one entry per line, '#' starts a comment.
+#   word = /phonemes/      exact sounds, e.g.  Smolin = /smˈoʊlɪn/
+#   word = respelling      sounds-like spelling, e.g.  Nguyen = win
+# Matching is whole-word and ignores case. Build entries in the Dictionaries tab.
+"""
+
+
 # Keyboard lookalikes the model doesn't know -> the IPA symbols they're meant to be
 _PHONEME_LOOKALIKES = str.maketrans({"g": "ɡ", "'": "ˈ", "’": "ˈ"})
 

@@ -66,6 +66,8 @@ and click <b>Convert Selected</b>. Double-click an EPUB to extract it, or a text
 in your editor. Right-click for more.</td></tr>
 <tr><th>Outputs tab</th><td>Your Outputs Dir. Double-click to play; right-click to reveal in
 Explorer or delete.</td></tr>
+<tr><th>Dictionaries tab</th><td>Your pronunciation dictionaries: create and edit them, and build
+entries by ear. See <a href="#dictionary">Pronunciation dictionary</a>.</td></tr>
 <tr><th>Queue tab</th><td>Conversions waiting, running and finished. See
 <a href="#queue">Queue</a>.</td></tr>
 <tr><th>Sandbox tab</th><td>Speak a short text with the current settings. See
@@ -243,21 +245,31 @@ the Console.</li>
 <code>Mr.</code> is already <code>Mister</code>, for example.</li>
 </ul>
 <h3>Making a dictionary</h3>
+<p>Everything is in the <b>Dictionaries</b> tab:</p>
 <ol>
-<li>Set the <b>Dictionaries Dir</b> to a folder for your dictionaries and put a
-<code>.txt</code> file in it. A copy of <code>dictionary.example.txt</code> from the program
-folder is a good start (copy it, so updates don't overwrite your changes). One dictionary per
-book or subject works well, for example <code>dawkins.txt</code>.</li>
-<li>Pick it in the <b>Dictionary</b> list. The list is re-read each time you open it, so new
-files show up straight away.</li>
-<li>Click <b>Edit</b> to open it in your text editor.</li>
-<li>In the Sandbox, type a sentence containing the word and click <b>Show Phonemes</b>. The
-Console shows what the engine says now, for example <code>tˈɪktɑːlˌɪk</code>.</li>
-<li>Copy that into the dictionary between slashes and adjust it, or write a respelling.
-Save the file.</li>
-<li>Click <b>Show Phonemes</b> again to check, then <b>▶ Play</b> to listen.
-The file is re-read every time, so there's no need to reload it.</li>
+<li>Set the <b>Dictionaries Dir</b> in Settings to a folder for your dictionaries. The tab lists
+every <code>.txt</code> file in it; ✓ marks the one used for conversions (also chosen with the
+<b>Dictionary</b> list in Settings, or <b>Use for Conversions</b>). Double-click a file to open it
+in your text editor.</li>
+<li>Click <b>New…</b> to create a dictionary, e.g. one per book or subject such as
+<code>dawkins</code>, or copy <code>dictionary.example.txt</code> from the program folder into the
+Dictionaries Dir.</li>
+<li>Under <b>Build an entry</b>, type the <b>Word</b> as it's written and how it <b>Sounds
+like</b>, for example <code>fanner uh ZOH ik</code>. Put the stressed part in CAPITALS.
+The <b>Entry</b> line shows what will go in the dictionary.</li>
+<li>Optionally type a <b>Test with</b> sentence that uses the word: words sound different in
+context than on their own.</li>
+<li>Click <b>▶ Before</b> to hear how it's said now and <b>▶ After</b> to hear it with the
+entry. The Console shows the phonemes of each.</li>
+<li>If a respelling can't get it right, click <b>Get Phonemes</b>. It turns the respelling (or
+the word itself, if Sounds like is empty) into exact phonemes, which you can then edit in the
+Entry line: change a symbol using the table below, or move the stress mark <code>ˈ</code> to just
+before the stressed vowel. ▶ After again to check.</li>
+<li>Click <b>Add to Dictionary</b> to add it to the dictionary selected in the list (it asks
+before replacing an existing entry for the word), or <b>Copy</b> to paste it in yourself.</li>
 </ol>
+<p>Dictionary files are re-read every time, so there's no need to reload one after editing it.
+<b>Show Phonemes</b> in the Sandbox also prints the phonemes for a whole passage.</p>
 <p>Choose <i>(none)</i> to stop using a dictionary. Samples made with one get <code>_dict</code> in
 their names.</p>
 <h3>Phoneme symbols</h3>
