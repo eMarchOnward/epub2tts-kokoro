@@ -73,6 +73,17 @@ def set_entry(path: str, line: str, old_word: str | None = None):
     p.write_text(nl.join(lines) + nl, encoding="utf-8", newline="")
 
 
+def remove_entry(path: str, word: str):
+    """Delete word's lines from a dictionary file, all of them if it's listed more than once."""
+    p = Path(path)
+    data = p.read_bytes().decode("utf-8-sig")
+    nl = "\r\n" if "\r\n" in data else "\n"
+    lines = data.splitlines()
+    while (i := _entry_index(lines, word)) is not None:
+        del lines[i]
+    p.write_text(nl.join(lines) + nl if lines else "", encoding="utf-8", newline="")
+
+
 NEW_DICTIONARY = """\
 # Pronunciation dictionary: one entry per line, '#' starts a comment.
 #   word = /phonemes/      exact sounds, e.g.  Smolin = /smˈoʊlɪn/

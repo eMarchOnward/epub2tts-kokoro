@@ -10,7 +10,9 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from epub2tts_kokoro.dictionary import NEW_DICTIONARY, load_dictionary, read_entries, set_entry
+from epub2tts_kokoro.dictionary import (
+    NEW_DICTIONARY, load_dictionary, read_entries, remove_entry, set_entry,
+)
 
 
 def parse_word_list(text: str) -> list[str]:
@@ -52,6 +54,7 @@ class WordListDialog(QDialog):
         self.sounds: dict[int, str] = {}    # word index -> what was typed in Sounds like
         self.skipped: set[int] = set()
         self.current: dict[int, str] = {}   # edit: word index -> the line now in the dictionary
+        self.removed: set[int] = set()      # edit: word indexes taken out of the dictionary
         self.setWindowTitle(f"Add Words to {target.name}" if target else "New Dictionary from a Word List")
         self.resize(640, 480)
         self.pages = QStackedWidget()
@@ -163,6 +166,7 @@ class WordListDialog(QDialog):
         self.skip_btn.setToolTip("Leave this entry as it is, undoing any changes here (Alt+S)")
         self.accept_btn.setToolTip("Save this entry to the dictionary and go on to the next word (Alt+A)")
         self.done_btn.setToolTip("Stop here. Changes you've accepted are already saved.")
+        self.remove_btn.show()
         self.pages.setCurrentIndex(1)
         QTimer.singleShot(0, lambda: self._show_word(0))
 
@@ -265,6 +269,12 @@ class WordListDialog(QDialog):
         self.accept_btn.clicked.connect(self._accept_word)
         row.addWidget(self.back_btn)
         row.addWidget(self.done_btn)
+        self.remove_btn = QPushButton("&Remove…")
+        self.remove_btn.setToolTip("Take this word out of the dictionary (Alt+R)")
+        self.remove_btn.clicked.connect(self._remove_word)
+        self.remove_btn.hide()
+        row.addSpacing(16)
+        row.addWidget(self.remove_btn)
         row.addStretch()
         row.addWidget(self.skip_btn)
         row.addWidget(self.accept_btn)
@@ -284,8 +294,10 @@ class WordListDialog(QDialog):
         self.index = index
         self.word_label.setText(self.word)
         self.progress_label.setText(f"Word {index + 1} of {len(self.words)}")
-        self.current_label.setText(f"In the dictionary: {self.current[index].partition('=')[2].strip()}"
-                                   if self.edit else "")
+        value = self.current[index].partition("=")[2].strip() if self.edit else ""
+        self.current_label.setText(f"Removed from the dictionary (was {value}). Accept puts it back, at the end."
+                                   if index in self.removed else
+                                   f"In the dictionary: {value}" if self.edit else "")
         self.sounds_field.setText(self.sounds.get(index, ""))
         self.entry_field.setText(self.accepted.get(index, ""))
         if not self.entry_field.text():
@@ -293,7 +305,7 @@ class WordListDialog(QDialog):
         self.sentence_field.clear()
         self.sounds_field.setFocus()
         self._update_buttons()
-        if self.autoplay.isChecked() and index not in self.accepted:
+        if self.autoplay.isChecked() and index not in self.accepted and index not in self.removed:
             self._play(with_change=self.edit)
 
     def _on_sounds_edited(self, *_):
@@ -312,10 +324,13 @@ class WordListDialog(QDialog):
         self.accept_btn.setEnabled(has_entry)
         self.play_change_btn.setEnabled(has_entry)
         self.back_btn.setEnabled(self.index > 0)
-        state = ("accepted" if self.index in self.accepted else
+        self.remove_btn.setEnabled(self.index not in self.removed)
+        state = ("removed" if self.index in self.removed else
+                 "accepted" if self.index in self.accepted else
                  "skipped" if self.index in self.skipped else "")
         self.status_label.setText(
-            f"{len(self.accepted)} {'changed' if self.edit else 'accepted'}, {len(self.skipped)} skipped"
+            f"{len(self.accepted)} {'changed' if self.edit else 'accepted'}, "
+            + (f"{len(self.removed)} removed, " if self.edit else "") + f"{len(self.skipped)} skipped"
             f" · saving to {self.target.name}" + (f" · this word was {state}" if state else ""))
 
     def _test_text(self) -> str:
@@ -344,7 +359,7 @@ class WordListDialog(QDialog):
         entry = self._entry()
         if not entry:
             return
-        if self.edit and entry == self.current[self.index]:  # nothing to save
+        if self.edit and entry == self.current[self.index] and self.index not in self.removed:  # nothing to save
             self._skip()
             return
         try:
@@ -356,14 +371,32 @@ class WordListDialog(QDialog):
             return
         self.accepted[self.index] = entry
         self.skipped.discard(self.index)
+        self.removed.discard(self.index)
         if self.edit:  # the entry may have a new word, and Back should find it
             self.current[self.index] = entry
             self.words[self.index] = entry.partition("=")[0].strip()
         self.win._note(f"{'Saved in' if self.edit else 'Added to'} {self.target.name}: {entry}")
         self._show_word(self.index + 1)
 
+    def _remove_word(self):
+        word = self.word
+        if QMessageBox.question(self, "Remove Entry", f"Remove {word} from {self.target.name}?",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            remove_entry(str(self.target), word)
+        except (OSError, UnicodeDecodeError) as e:
+            QMessageBox.warning(self, "Couldn't Remove", f"{self.target.name}: {e}")
+            return
+        self.removed.add(self.index)
+        self.accepted.pop(self.index, None)
+        self.skipped.discard(self.index)
+        self.win._note(f"Removed from {self.target.name}: {self.current[self.index]}")
+        self._show_word(self.index + 1)
+
     def _skip(self):
-        if self.index not in self.accepted:
+        if self.index not in self.accepted and self.index not in self.removed:
             self.skipped.add(self.index)
         self._show_word(self.index + 1)
 
@@ -371,7 +404,8 @@ class WordListDialog(QDialog):
         n = len(self.accepted)
         if self.target is not None and self.pages.currentIndex() == 1:
             if self.edit:
-                self.win._note(f"Finished editing {self.target.name}: {n} entr{'ies' if n != 1 else 'y'} changed")
+                self.win._note(f"Finished editing {self.target.name}: {n} entr{'ies' if n != 1 else 'y'} changed, "
+                               f"{len(self.removed)} removed")
             elif n:
                 self.win._note(f"Word list done: {n} word{'s' if n != 1 else ''} added to {self.target.name}")
             elif self.new_file:
