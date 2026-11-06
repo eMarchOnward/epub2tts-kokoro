@@ -20,29 +20,56 @@ def load_dictionary(path: str) -> dict[str, str]:
     return entries
 
 
-def entry_line(path: str, word: str) -> str | None:
-    """The line holding word's entry in a dictionary file, if it has one."""
+def read_entries(path: str) -> list[tuple[str, str]]:
+    """A dictionary's (word, value) pairs in file order, with the word's spelling as written.
+
+    A word listed twice appears once, with its last value, which is the one that's used.
+    """
+    entries = {}
     for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
         m = _DICT_LINE.match(re.sub(r"(^|\s)#.*$", "", raw).strip())
+        if m:
+            word = m.group(1).strip()
+            entries[word.lower()] = (word, m.group(2).strip())
+    return list(entries.values())
+
+
+def _entry_index(lines: list[str], word: str) -> int | None:
+    """Where word's entry is; the last one if it's listed twice, since that's the one used."""
+    for i in range(len(lines) - 1, -1, -1):
+        m = _DICT_LINE.match(re.sub(r"(^|\s)#.*$", "", lines[i]).strip())
         if m and m.group(1).strip().lower() == word.strip().lower():
-            return raw
+            return i
     return None
 
 
-def set_entry(path: str, line: str):
-    """Add a 'word = …' line to a dictionary file, replacing the word's old entry if it has one."""
-    m = _DICT_LINE.match(line.strip())
+def entry_line(path: str, word: str) -> str | None:
+    """The line holding word's entry in a dictionary file, if it has one."""
+    lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+    i = _entry_index(lines, word)
+    return None if i is None else lines[i]
+
+
+def set_entry(path: str, line: str, old_word: str | None = None):
+    """Add a 'word = …' line to a dictionary file, replacing the word's old entry if it has one.
+
+    old_word: the entry to replace, when the word itself is being changed. A comment on the
+    old line is kept, unless the new line has its own.
+    """
+    line = line.strip()
+    m = _DICT_LINE.match(line)
     if not m:
         raise ValueError("expected 'word = /phonemes/' or 'word = respelling'")
     p = Path(path)
     data = p.read_bytes().decode("utf-8-sig") if p.exists() else ""
     nl = "\r\n" if "\r\n" in data else "\n"
     lines = data.splitlines()
-    old = entry_line(path, m.group(1)) if data else None
-    if old is not None:
-        lines[lines.index(old)] = line.strip()
+    i = _entry_index(lines, old_word or m.group(1))
+    if i is None:
+        lines.append(line)
     else:
-        lines.append(line.strip())
+        comment = re.search(r"\s#.*$", lines[i])
+        lines[i] = line + (comment.group(0) if comment and not re.search(r"(^|\s)#", line) else "")
     p.write_text(nl.join(lines) + nl, encoding="utf-8", newline="")
 
 

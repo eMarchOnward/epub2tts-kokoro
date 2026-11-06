@@ -1,16 +1,16 @@
-"""Build a pronunciation dictionary by walking through a word list, one word at a time."""
+"""Build or edit a pronunciation dictionary by walking through its words, one at a time."""
 
 import re
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from epub2tts_kokoro.dictionary import NEW_DICTIONARY, load_dictionary, set_entry
+from epub2tts_kokoro.dictionary import NEW_DICTIONARY, load_dictionary, read_entries, set_entry
 
 
 def parse_word_list(text: str) -> list[str]:
@@ -35,10 +35,14 @@ class WordListDialog(QDialog):
 
     Accepted entries are written to the dictionary straight away, so closing part-way loses
     nothing. A new dictionary is only created when the first word is accepted.
+
+    edit: go through the entries of the target dictionary itself, with no word list to set up.
     """
 
-    def __init__(self, win, folder: Path, target: Path | None = None):
+    def __init__(self, win, folder: Path, target: Path | None = None, edit: bool = False):
         super().__init__(win)
+        self.edit = edit
+        self.new_file = False
         self.win = win  # the main window: speaks entries and turns respellings into phonemes
         self.folder = folder
         self.target = target  # None: a new dictionary, named on the first page
@@ -47,6 +51,7 @@ class WordListDialog(QDialog):
         self.accepted: dict[int, str] = {}  # word index -> the line written
         self.sounds: dict[int, str] = {}    # word index -> what was typed in Sounds like
         self.skipped: set[int] = set()
+        self.current: dict[int, str] = {}   # edit: word index -> the line now in the dictionary
         self.setWindowTitle(f"Add Words to {target.name}" if target else "New Dictionary from a Word List")
         self.resize(640, 480)
         self.pages = QStackedWidget()
@@ -58,6 +63,8 @@ class WordListDialog(QDialog):
         for b in self.findChildren(QPushButton):
             b.setAutoDefault(False)
             b.setDefault(False)
+        if edit:
+            self._load_entries()
 
     # ── Page 1: the word list ─────────────────────────────────────────────────
 
@@ -95,9 +102,6 @@ class WordListDialog(QDialog):
         self.skip_existing.setVisible(self.target is not None)
         self.skip_existing.toggled.connect(self._update_count)
         vbox.addWidget(self.skip_existing)
-        self.autoplay = QCheckBox("Play each word as it comes up")
-        self.autoplay.setChecked(True)
-        vbox.addWidget(self.autoplay)
         row = QHBoxLayout()
         row.addStretch()
         cancel = QPushButton("Cancel")
@@ -142,6 +146,26 @@ class WordListDialog(QDialog):
         self.count_label.setText(text)
         self.start_btn.setEnabled(bool(words))
 
+    def _load_entries(self):
+        """Edit mode: the word list is the dictionary. The first word shows once the window is up."""
+        entries = read_entries(str(self.target))
+        self.words = [word for word, _ in entries]
+        self.current = {i: f"{word} = {value}" for i, (word, value) in enumerate(entries)}
+        self.setWindowTitle(f"Edit {self.target.name}")
+        self.sounds_field.setPlaceholderText("type a new sounds-like spelling, e.g. fanner uh ZOH ik, "
+                                             "or edit the Entry line")
+        self.entry_field.setToolTip("The line in the dictionary. Edit it to change the phonemes, e.g. to "
+                                    "move a stress mark ˈ.")
+        self.play_btn.setText("▶ &Without Entry")
+        self.play_btn.setToolTip("Hear how the word is said with no dictionary (Alt+W)")
+        self.play_change_btn.setText("▶ &Play Entry")
+        self.play_change_btn.setToolTip("Hear the word with the entry as shown (Alt+P, or Enter in Sounds like)")
+        self.skip_btn.setToolTip("Leave this entry as it is, undoing any changes here (Alt+S)")
+        self.accept_btn.setToolTip("Save this entry to the dictionary and go on to the next word (Alt+A)")
+        self.done_btn.setToolTip("Stop here. Changes you've accepted are already saved.")
+        self.pages.setCurrentIndex(1)
+        QTimer.singleShot(0, lambda: self._show_word(0))
+
     def _start(self):
         if self.target is None:
             from epub2tts_kokoro.model import safe_filename
@@ -156,8 +180,6 @@ class WordListDialog(QDialog):
                 return
             self.target = path
             self.new_file = True
-        else:
-            self.new_file = False
         self.words, _ = self._words_to_check()
         self.setWindowTitle(f"{'New dictionary' if self.new_file else 'Add Words to'} {self.target.name}")
         self.pages.setCurrentIndex(1)
@@ -177,6 +199,11 @@ class WordListDialog(QDialog):
         self.word_label.setFont(font)
         self.word_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         vbox.addWidget(self.word_label)
+        self.current_label = QLabel()
+        self.current_label.setStyleSheet("color: gray;")
+        self.current_label.setFont(QFont("Segoe UI", 10))
+        self.current_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        vbox.addWidget(self.current_label)
 
         form = QFormLayout()
         self.sounds_field = QLineEdit()
@@ -205,15 +232,18 @@ class WordListDialog(QDialog):
         vbox.addLayout(form)
 
         row = QHBoxLayout()
-        play_btn = QPushButton("▶ &Play")
-        play_btn.setToolTip("Hear the word as it's said now (Alt+P)")
-        play_btn.clicked.connect(lambda: self._play(with_change=False))
+        self.play_btn = QPushButton("▶ &Play")
+        self.play_btn.setToolTip("Hear the word as it's said now (Alt+P)")
+        self.play_btn.clicked.connect(lambda: self._play(with_change=False))
         self.play_change_btn = QPushButton("▶ With &Change")
         self.play_change_btn.setToolTip("Hear it with your respelling (Alt+C, or Enter in Sounds like)")
         self.play_change_btn.clicked.connect(lambda: self._play(with_change=True))
-        row.addWidget(play_btn)
+        self.autoplay = QCheckBox("Play each word as it comes up")
+        self.autoplay.setChecked(True)
+        row.addWidget(self.play_btn)
         row.addWidget(self.play_change_btn)
         row.addStretch()
+        row.addWidget(self.autoplay)
         vbox.addLayout(row)
         vbox.addStretch()
 
@@ -224,9 +254,9 @@ class WordListDialog(QDialog):
         row = QHBoxLayout()
         self.back_btn = QPushButton("◀ &Back")
         self.back_btn.clicked.connect(lambda: self._show_word(self.index - 1))
-        done_btn = QPushButton("&Done")
-        done_btn.setToolTip("Stop here. Words you've accepted are already saved.")
-        done_btn.clicked.connect(self._finish)
+        self.done_btn = QPushButton("&Done")
+        self.done_btn.setToolTip("Stop here. Words you've accepted are already saved.")
+        self.done_btn.clicked.connect(self._finish)
         self.skip_btn = QPushButton("&Skip")
         self.skip_btn.setToolTip("It sounds fine: leave it out of the dictionary (Alt+S)")
         self.skip_btn.clicked.connect(self._skip)
@@ -234,7 +264,7 @@ class WordListDialog(QDialog):
         self.accept_btn.setToolTip("Add this entry to the dictionary and go on to the next word (Alt+A)")
         self.accept_btn.clicked.connect(self._accept_word)
         row.addWidget(self.back_btn)
-        row.addWidget(done_btn)
+        row.addWidget(self.done_btn)
         row.addStretch()
         row.addWidget(self.skip_btn)
         row.addWidget(self.accept_btn)
@@ -254,6 +284,8 @@ class WordListDialog(QDialog):
         self.index = index
         self.word_label.setText(self.word)
         self.progress_label.setText(f"Word {index + 1} of {len(self.words)}")
+        self.current_label.setText(f"In the dictionary: {self.current[index].partition('=')[2].strip()}"
+                                   if self.edit else "")
         self.sounds_field.setText(self.sounds.get(index, ""))
         self.entry_field.setText(self.accepted.get(index, ""))
         if not self.entry_field.text():
@@ -262,13 +294,14 @@ class WordListDialog(QDialog):
         self.sounds_field.setFocus()
         self._update_buttons()
         if self.autoplay.isChecked() and index not in self.accepted:
-            self._play(with_change=False)
+            self._play(with_change=self.edit)
 
     def _on_sounds_edited(self, *_):
         sounds = self.sounds_field.text().strip()
         self.sounds[self.index] = sounds
         # Lowercased: CAPITALS only mark stress for Get Phonemes, and "ZOH" might be read as letters
-        self.entry_field.setText(f"{self.word} = {sounds.lower()}" if sounds else "")
+        self.entry_field.setText(f"{self.word} = {sounds.lower()}" if sounds
+                                 else self.current.get(self.index, ""))
 
     def _entry(self) -> str:
         word, _, value = self.entry_field.text().partition("=")
@@ -282,8 +315,8 @@ class WordListDialog(QDialog):
         state = ("accepted" if self.index in self.accepted else
                  "skipped" if self.index in self.skipped else "")
         self.status_label.setText(
-            f"{len(self.accepted)} accepted, {len(self.skipped)} skipped · saving to {self.target.name}"
-            + (f" · this word was {state}" if state else ""))
+            f"{len(self.accepted)} {'changed' if self.edit else 'accepted'}, {len(self.skipped)} skipped"
+            f" · saving to {self.target.name}" + (f" · this word was {state}" if state else ""))
 
     def _test_text(self) -> str:
         return self.sentence_field.text().strip() or self.word
@@ -296,7 +329,10 @@ class WordListDialog(QDialog):
             self.status_label.setText("Busy – try again in a moment.")
 
     def _get_phonemes(self):
-        word, source = self.word, self.sounds_field.text().strip() or self.word
+        # A respelling already in the Entry line is a better start than the word's spelling
+        value = self.entry_field.text().partition("=")[2].strip()
+        word = self.word
+        source = self.sounds_field.text().strip() or (value if value and not value.startswith("/") else word)
         index = self.index
 
         def done(ps):
@@ -308,16 +344,22 @@ class WordListDialog(QDialog):
         entry = self._entry()
         if not entry:
             return
+        if self.edit and entry == self.current[self.index]:  # nothing to save
+            self._skip()
+            return
         try:
             if not self.target.exists():
                 self.target.write_text(NEW_DICTIONARY, encoding="utf-8")
-            set_entry(str(self.target), entry)
+            set_entry(str(self.target), entry, self.word if self.edit else None)
         except (OSError, UnicodeDecodeError, ValueError) as e:
             QMessageBox.warning(self, "Couldn't Save", f"{self.target.name}: {e}")
             return
         self.accepted[self.index] = entry
         self.skipped.discard(self.index)
-        self.win._note(f"Added to {self.target.name}: {entry}")
+        if self.edit:  # the entry may have a new word, and Back should find it
+            self.current[self.index] = entry
+            self.words[self.index] = entry.partition("=")[0].strip()
+        self.win._note(f"{'Saved in' if self.edit else 'Added to'} {self.target.name}: {entry}")
         self._show_word(self.index + 1)
 
     def _skip(self):
@@ -328,7 +370,9 @@ class WordListDialog(QDialog):
     def _finish(self):
         n = len(self.accepted)
         if self.target is not None and self.pages.currentIndex() == 1:
-            if n:
+            if self.edit:
+                self.win._note(f"Finished editing {self.target.name}: {n} entr{'ies' if n != 1 else 'y'} changed")
+            elif n:
                 self.win._note(f"Word list done: {n} word{'s' if n != 1 else ''} added to {self.target.name}")
             elif self.new_file:
                 self.win._note(f"Word list done: nothing accepted, so {self.target.name} wasn't created")

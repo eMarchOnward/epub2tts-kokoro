@@ -262,7 +262,7 @@ the Console.</li>
 <li>Set the <b>Dictionaries Dir</b> in Settings to a folder for your dictionaries. The tab lists
 every <code>.txt</code> file in it; ✓ marks the one used for conversions (also chosen with the
 <b>Dictionary</b> list in Settings, or right-click → <b>Use for Conversions</b>). Double-click a
-file to open it in your text editor.</li>
+file, or right-click → <b>Open</b>, to open it in your text editor.</li>
 <li>Click <b>New…</b> to create a dictionary, e.g. one per book or subject such as
 <code>dawkins</code>, or copy <code>dictionary.example.txt</code> from the program folder into the
 Dictionaries Dir.</li>
@@ -287,8 +287,8 @@ before replacing an existing entry for the word), or <b>Copy</b> to paste it in 
 <li>Paste the words, one per line or separated by commas, or click <b>Load File…</b> (another
 dictionary works too: its words are used). Add Words can leave out words the dictionary already
 has.</li>
-<li>Click <b>Start</b>. Each word is shown, and played if <b>Play each word as it comes up</b> is
-ticked; <b>▶ Play</b> plays it again.</li>
+<li>Click <b>Start</b>. Each word is shown, and played unless you untick <b>Play each word as it
+comes up</b>; <b>▶ Play</b> plays it again.</li>
 <li>If it sounds right, click <b>Skip</b> (Alt+S): it stays out of the dictionary.</li>
 <li>If not, type how it should sound in <b>Sounds like</b> (stressed part in CAPITALS) and press
 Enter to hear it; or use <b>Get Phonemes</b> and edit the Entry line. When it's right, click
@@ -296,6 +296,17 @@ Enter to hear it; or use <b>Get Phonemes</b> and edit the Entry line. When it's 
 <li><b>◀ Back</b> returns to the previous word, and <b>Done</b> stops; everything accepted is
 already saved. A new dictionary is only created once you accept a word.</li>
 </ol>
+<h3>Editing a dictionary</h3>
+<p>Select a dictionary and click <b>Edit</b> (or right-click → <b>Edit…</b>) to go through its
+entries in the same window. Each entry plays as it comes up, using what's in the dictionary.</p>
+<ul>
+<li><b>▶ Play Entry</b> plays the entry as shown; <b>▶ Without Entry</b> plays the word with no
+dictionary, for comparison.</li>
+<li>To change an entry, type a new <b>Sounds like</b>, edit the phonemes in the <b>Entry</b> line,
+or use <b>Get Phonemes</b>. Clearing Sounds like brings the current entry back.</li>
+<li><b>✓ Accept</b> saves the change straight away; comments on the line are kept. <b>Skip</b> leaves
+the entry as it is, undoing anything you typed. <b>Done</b> stops part-way.</li>
+</ul>
 <p>Dictionary files are re-read every time, so there's no need to reload one after editing it.
 <b>Show Phonemes</b> in the Sandbox also prints the phonemes for a whole passage.</p>
 <p>Choose <i>(none)</i> to stop using a dictionary. Samples made with one get <code>_dict</code> in

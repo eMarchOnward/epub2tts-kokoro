@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QByteArray, QDir, QFile, QFileSystemWatcher, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 
-from epub2tts_kokoro.dictionary import NEW_DICTIONARY, entry_line, set_entry
+from epub2tts_kokoro.dictionary import NEW_DICTIONARY, entry_line, read_entries, set_entry
 from epub2tts_kokoro.engines import ENGINES, edge_voices, make_speaker, voice_names
 from epub2tts_kokoro.jobs import DONE, FAILED, QUEUED, RUNNING, Job, JobQueue
 from epub2tts_kokoro.epub2tts_kokoro import ensure_punkt
@@ -541,7 +541,7 @@ class MainWindow(QMainWindow):
                                     "Dictionaries Dir each time it opens.")
         self._dict_combo.currentIndexChanged.connect(self._save_settings)
         self._dict_combo.activated.connect(lambda *_: self._populate_dict_list())
-        edit_btn = QPushButton("Edit")
+        edit_btn = QPushButton("Open")
         edit_btn.setFixedWidth(70)
         edit_btn.setToolTip("Open the dictionary in your text editor")
         edit_btn.clicked.connect(self._edit_dictionary)
@@ -1221,8 +1221,9 @@ class MainWindow(QMainWindow):
                                  "dictionary")
         add_words_btn.clicked.connect(lambda: self._word_list(new=False))
         edit_btn = QPushButton("Edit")
-        edit_btn.setToolTip("Open the selected dictionary in your text editor")
-        edit_btn.clicked.connect(lambda: self._open_dictionary(self._selected_dictionary()))
+        edit_btn.setToolTip("Go through the selected dictionary's entries one at a time: listen, change them, "
+                            "Accept or Skip")
+        edit_btn.clicked.connect(lambda: self._walk_dictionary(self._selected_dictionary()))
         open_btn = QPushButton("Open Dir")
         open_btn.clicked.connect(lambda: self._open_dir(self._dict_dir_field.text()))
         for b in (new_btn, wordlist_btn, add_words_btn, edit_btn):
@@ -1238,7 +1239,7 @@ class MainWindow(QMainWindow):
             lambda item: self._open_dictionary(item.data(Qt.ItemDataRole.UserRole)))
         self._dict_list.currentItemChanged.connect(self._update_entry_status)
         vbox.addWidget(self._dict_list, stretch=1)
-        hint = QLabel("Double-click to edit · ✓ = used for conversions")
+        hint = QLabel("Double-click to open in your text editor · ✓ = used for conversions")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet("color: gray; font-size: 10px;")
         vbox.addWidget(hint)
@@ -1335,7 +1336,8 @@ class MainWindow(QMainWindow):
             return
         path = item.data(Qt.ItemDataRole.UserRole)
         menu = QMenu(self)
-        menu.addAction("Edit", lambda: self._open_dictionary(path))
+        menu.addAction("Edit…", lambda: self._walk_dictionary(path))
+        menu.addAction("Open", lambda: self._open_dictionary(path))
         menu.addAction("Use for Conversions", lambda: self._use_dictionary(path))
         menu.addAction("Reveal in Explorer", lambda: self._reveal(Path(path)))
         menu.addSeparator()
@@ -1361,6 +1363,23 @@ class MainWindow(QMainWindow):
         if path:
             _select_data(self._dict_combo, path)
             self._populate_dict_list()
+
+    def _walk_dictionary(self, path: str):
+        """Go through a dictionary's own entries in the word list window."""
+        if not path:
+            QMessageBox.information(self, "No Dictionary", "Select a dictionary in the list first.")
+            return
+        try:
+            has_entries = bool(read_entries(path))
+        except (OSError, UnicodeDecodeError) as e:
+            QMessageBox.warning(self, "Couldn't Read", f"{Path(path).name}: {e}")
+            return
+        if not has_entries:
+            QMessageBox.information(self, "No Entries", f"{Path(path).name} has no entries yet. "
+                                    "Use Add Words… to add some.")
+            return
+        WordListDialog(self, Path(path).parent, Path(path), edit=True).exec()
+        self._update_entry_status()
 
     def _word_list(self, new: bool):
         folder = self._dict_dir_field.text().strip()
