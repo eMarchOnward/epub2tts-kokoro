@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .epub2tts_kokoro import ONNX_LANGS
@@ -31,7 +31,12 @@ class TtsSettings:
     read_titles: bool = True
     provider: str = ""            # ONNX Runtime execution provider ("" = default)
     phonemizer: str = "misaki"    # onnx only: "misaki" (English; others use espeak) or "espeak"
-    dictionary: str = ""          # pronunciation dictionary file ("" = none)
+    # pronunciation dictionary files, highest priority first: a word's entry in an earlier
+    # dictionary wins over its entries in later ones
+    dictionaries: list[str] = field(default_factory=list)
+
+    def __post_init__(self):
+        self.dictionaries = [d for d in self.dictionaries if d]
 
     @property
     def language(self) -> str:
@@ -54,9 +59,10 @@ class TtsSettings:
         if self.engine != "onnx":
             del d["phonemizer"]
         d["text_version"] = TEXT_VERSION
-        if self.dictionary:
-            # Editing the dictionary should re-render, so key on its contents
-            d["dictionary"] = hashlib.sha1(Path(self.dictionary).read_bytes()).hexdigest()
+        # Editing a dictionary should re-render, so key on their contents, in order. One or none
+        # keeps the key it had when there could only be one, so cached chapters stay valid.
+        hashes = [hashlib.sha1(Path(p).read_bytes()).hexdigest() for p in d.pop("dictionaries")]
+        d["dictionary"] = hashes[0] if len(hashes) == 1 else hashes or ""
         return json.dumps(d, sort_keys=True)
 
 
@@ -88,7 +94,7 @@ def sample_stem(s: TtsSettings, paragraphs: int = 1) -> str:
             parts.append(f"pitch{s.edge_pitch:+d}")
         if paragraphs > 1:
             parts.append(f"pp{_hundredths(s.paragraph_pause)}s")
-        if s.dictionary:
+        if s.dictionaries:
             parts.append("dict")
         return "_".join(parts)
     voice = _voice_abbr(s.voice)
@@ -106,7 +112,7 @@ def sample_stem(s: TtsSettings, paragraphs: int = 1) -> str:
             parts.append("espeak")
     if paragraphs > 1:
         parts.append(f"pp{_hundredths(s.paragraph_pause)}s")
-    if s.dictionary:
+    if s.dictionaries:
         parts.append("dict")
     if s.engine == "torch":
         parts.append("torch")

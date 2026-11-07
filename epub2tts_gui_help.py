@@ -54,9 +54,10 @@ finished audiobook appears in the <b>Outputs</b> tab.</li>
 
 <h2 id="window"><a name="window"></a>The window</h2>
 <table>
-<tr><th>Settings</th><td>Folders, model files and the optional pronunciation dictionary:
-the <b>Dictionary</b> list shows every <code>.txt</code> file in the <b>Dictionaries Dir</b>,
-plus <i>(none)</i>. Everything you change is saved automatically to <code>epub2tts_gui_settings.json</code>
+<tr><th>Settings</th><td>Folders, model files and the optional pronunciation dictionaries:
+click <b>Dictionaries</b> to tick the ones to use, from the <code>.txt</code> files in the
+<b>Dictionaries Dir</b>, and put them in order (see <a href="#several">Using several
+dictionaries</a>). Everything you change is saved automatically to <code>epub2tts_gui_settings.json</code>
 next to the program.</td></tr>
 <tr><th>Conversion</th><td>Voice, speed, pauses and output format, used by both
 <b>Convert Selected</b> and the Sandbox. <b>Stop</b> stops after the current paragraph.</td></tr>
@@ -266,8 +267,9 @@ the Console.</li>
 <p>Everything is in the <b>Dictionaries</b> tab:</p>
 <ol>
 <li>Set the <b>Dictionaries Dir</b> in Settings to a folder for your dictionaries. The tab lists
-every <code>.txt</code> file in it; ✓ marks the one used for conversions (also chosen with the
-<b>Dictionary</b> list in Settings, or right-click → <b>Use for Conversions</b>). Double-click a
+every <code>.txt</code> file in it; ✓ marks the ones used for conversions, numbered in their
+order of priority (chosen with <b>Dictionaries</b> in Settings, or right-click → <b>Use for
+Conversions</b> / <b>Stop Using</b>). Double-click a
 file, or right-click → <b>Open</b>, to open it in your text editor.</li>
 <li>Click <b>New…</b> to create a dictionary, e.g. one per book or subject such as
 <code>dawkins</code>, or copy <code>dictionary.example.txt</code> from the program folder into the
@@ -318,8 +320,15 @@ the file and without the comment.</li>
 </ul>
 <p>Dictionary files are re-read every time, so there's no need to reload one after editing it.
 <b>Show Phonemes</b> in the Sandbox also prints the phonemes for a whole passage.</p>
-<p>Choose <i>(none)</i> to stop using a dictionary. Samples made with one get <code>_dict</code> in
-their names.</p>
+<h3 id="several"><a name="several"></a>Using several dictionaries</h3>
+<p>Click <b>Dictionaries</b> in Settings to choose which dictionaries a conversion uses. Tick
+them, then put them in order, most important first: drag them, or use <b>Move Up</b> and
+<b>Move Down</b>. If a word is in more than one, the entry in the one nearest the top is used,
+so a book's own dictionary can go above a general one and override it. <b>Use None</b> converts
+without a dictionary. The Console says how many words were in more than one.</p>
+<p>A new dictionary is used straight away if none was in use. Right-click → <b>Use for
+Conversions</b> adds a dictionary at the bottom of the order, and <b>Stop Using</b> takes it out.
+Samples made with a dictionary get <code>_dict</code> in their names.</p>
 <h3>Phoneme symbols</h3>
 <p>Kokoro uses IPA. The most useful symbols:</p>
 <table>
@@ -463,7 +472,8 @@ changed chapters are re-rendered.</li>
 <code>uv run epub2tts-kokoro --help</code> in the program folder. For example
 <code>uv run epub2tts-kokoro "My Book" --speaker bf_emma --output-mode chapters</code>, or
 <code>--sample "Some text"</code>, <code>--phonemes "Some text"</code> and
-<code>--dictionary my_words.txt</code>.</li>
+<code>--dictionary my_words.txt</code> (repeat <code>--dictionary</code> to use several, most
+important first).</li>
 </ul>
 """
 

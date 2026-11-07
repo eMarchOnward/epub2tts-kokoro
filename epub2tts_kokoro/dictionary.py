@@ -172,9 +172,25 @@ class Pronouncer:
                       f"dropped: {' '.join(unknown)}")
 
 
+def merge_dictionaries(paths: list[str]) -> tuple[dict[str, str], int]:
+    """Entries from several dictionaries, highest priority first: a word's entry in an earlier
+    dictionary wins. Also returns how many words were in more than one."""
+    merged, shadowed = {}, 0
+    for path in paths:
+        for word, value in load_dictionary(path).items():
+            if word in merged:
+                shadowed += 1
+            else:
+                merged[word] = value
+    return merged, shadowed
+
+
 def pronouncer_for(settings) -> "Pronouncer | None":
-    if not settings.dictionary:
+    if not settings.dictionaries:
         return None
-    entries = load_dictionary(settings.dictionary)
-    print(f"Loaded {len(entries)} dictionary entries from {Path(settings.dictionary).name}")
+    entries, shadowed = merge_dictionaries(settings.dictionaries)
+    names = ", ".join(Path(p).name for p in settings.dictionaries)
+    print(f"Loaded {len(entries)} dictionary entries from {names}"
+          + (f" ({shadowed} words are in more than one: the first dictionary's entry is used)"
+             if shadowed else ""))
     return Pronouncer(entries, settings.language)

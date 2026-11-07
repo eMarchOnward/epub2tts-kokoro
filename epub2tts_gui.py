@@ -37,6 +37,7 @@ from epub2tts_kokoro.sources import (
 )
 from epub2tts_kokoro.sources.web import WEB_FOLDER
 from epub2tts_gui_help import HelpDialog
+from epub2tts_gui_dictpicker import DictionaryPickerDialog
 from epub2tts_gui_wordlist import WordListDialog
 from epub2tts_gui_theme import THEMES, apply_theme, is_dark, status_colors
 
@@ -81,7 +82,7 @@ DEFAULT_SETTINGS: dict = {
     "read_titles": True,
     "provider": "",
     "phonemizer": "misaki",
-    "dictionary": "",
+    "dictionaries": [],  # highest priority first
     "dictionary_dir": "",
     "presets": {},
     "preset": "",
@@ -392,7 +393,7 @@ class MainWindow(QMainWindow):
             "read_titles":     self._titles_check.isChecked(),
             "provider":        self._provider_combo.currentData() or "",
             "phonemizer":      self._phonemizer_combo.currentData(),
-            "dictionary":      self._dict_combo.currentData() or "",
+            "dictionaries":    list(self._dictionaries),
             "dictionary_dir":  self._dict_dir_field.text().strip(),
             "output_mode":     self._mode_combo.currentData(),
             "bitrate":         self._bitrate_combo.currentText(),
@@ -435,11 +436,12 @@ class MainWindow(QMainWindow):
         self._titles_check.setChecked(s["read_titles"])
         _select_data(self._provider_combo, s["provider"])
         _select_data(self._phonemizer_combo, s["phonemizer"])
-        if not s["dictionary_dir"] and s["dictionary"]:
+        if not s["dictionary_dir"] and s["dictionaries"]:
             # Settings from before the Dictionaries Dir: use the current dictionary's folder
-            s["dictionary_dir"] = str(Path(s["dictionary"]).parent)
+            s["dictionary_dir"] = str(Path(s["dictionaries"][0]).parent)
         self._dict_dir_field.setText(_native(s["dictionary_dir"]))
-        self._populate_dictionaries(s["dictionary"])
+        self._dictionaries = list(s["dictionaries"])
+        self._populate_dictionaries()
         _select_data(self._mode_combo, s["output_mode"])
         self._bitrate_combo.setCurrentText(s["bitrate"])
         self._sandbox_text.setPlainText(s["sandbox_text"])
@@ -473,7 +475,7 @@ class MainWindow(QMainWindow):
             speed=s["speed"], sentence_pause=s["sentence_pause"], clause_pause=s["clause_pause"],
             trim=s["trim"], paragraph_pause=s["paragraph_pause"],
             chapter_pause=s["chapter_pause"], read_titles=s["read_titles"],
-            provider=s["provider"], phonemizer=s["phonemizer"], dictionary=s["dictionary"],
+            provider=s["provider"], phonemizer=s["phonemizer"], dictionaries=list(s["dictionaries"]),
         )
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -539,44 +541,45 @@ class MainWindow(QMainWindow):
         self._dict_dir_field.editingFinished.connect(self._on_dict_dir_changed)
         vbox.addLayout(self._path_row("Dictionaries Dir:", self._dict_dir_field, self._browse_dict_dir))
 
-        self._dict_combo = RefreshingComboBox(lambda: self._populate_dictionaries())
-        self._dict_combo.setToolTip("The pronunciation dictionary to use. The list is re-read from the "
-                                    "Dictionaries Dir each time it opens.")
-        self._dict_combo.currentIndexChanged.connect(self._save_settings)
-        self._dict_combo.activated.connect(lambda *_: self._populate_dict_list())
-        edit_btn = QPushButton("Open")
-        edit_btn.setFixedWidth(70)
-        edit_btn.setToolTip("Open the dictionary in your text editor")
-        edit_btn.clicked.connect(self._edit_dictionary)
+        # Several dictionaries can be used, highest priority first; this opens a window to choose
+        self._dictionaries: list[str] = []
+        self._dict_combo = DialogComboBox(self._choose_dictionaries)
         row = QHBoxLayout()
-        row.addWidget(_fixed_label("Dictionary:", 110))
+        row.addWidget(_fixed_label("Dictionaries:", 110))
         row.addWidget(self._dict_combo, stretch=1)
-        row.addWidget(edit_btn)
         vbox.addLayout(row)
         return box
 
-    def _populate_dictionaries(self, select: str | None = None):
-        """List the .txt files in the Dictionaries Dir, plus (none)."""
-        if select is None:
-            select = self._dict_combo.currentData() or ""
+    def _dict_files(self) -> list[str]:
+        """The .txt files in the Dictionaries Dir."""
         folder = self._dict_dir_field.text().strip()
-        files = []
-        if folder and os.path.isdir(folder):
-            files = sorted((p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() == ".txt"),
-                           key=lambda p: p.name.lower())
-        was_loading, self._loading = self._loading, True  # don't save while refilling
+        if not folder or not os.path.isdir(folder):
+            return []
+        return [str(p) for p in sorted((p for p in Path(folder).iterdir()
+                                        if p.is_file() and p.suffix.lower() == ".txt"),
+                                       key=lambda p: p.name.lower())]
+
+    def _populate_dictionaries(self):
+        """Refresh the Dictionaries summary and the Dictionaries tab's list."""
+        names = [Path(p).stem + ("" if os.path.isfile(p) else " (not found)") for p in self._dictionaries]
         self._dict_combo.clear()
-        self._dict_combo.addItem("(none)", "")
-        for p in files:
-            self._dict_combo.addItem(p.stem, str(p))
-        if select and not any(Path(select) == p for p in files):
-            # Chosen before, but not in the folder (moved, or a different folder): keep it selectable
-            self._dict_combo.addItem(f"{Path(select).stem} ({_native(str(Path(select).parent))})", select)
-        self._dict_combo.setCurrentIndex(max(0, next(
-            (i for i in range(self._dict_combo.count()) if self._dict_combo.itemData(i)
-             and Path(self._dict_combo.itemData(i)) == Path(select)), 0)))
-        self._loading = was_loading
+        self._dict_combo.addItem(", ".join(names) if names else "(none)")
+        self._dict_combo.setToolTip(
+            "Click to choose the pronunciation dictionaries and their order.\n"
+            + ("In order of priority (a word's entry in an earlier one wins):\n"
+               + "\n".join(f"{i}. {_native(p)}" for i, p in enumerate(self._dictionaries, 1))
+               if self._dictionaries else "None in use."))
         self._populate_dict_list()
+
+    def _choose_dictionaries(self):
+        dialog = DictionaryPickerDialog(self, self._dict_files(), self._dictionaries)
+        if dialog.exec():
+            self._set_dictionaries(dialog.chosen())
+
+    def _set_dictionaries(self, paths: list[str]):
+        self._dictionaries = list(paths)
+        self._populate_dictionaries()
+        self._save_settings()
 
     def _browse_dict_dir(self):
         start = self._dict_dir_field.text().strip() or str(APP_DIR)
@@ -1312,15 +1315,18 @@ class MainWindow(QMainWindow):
         return w
 
     def _populate_dict_list(self):
-        """List the Dictionaries Dir's files, keeping the selection; ✓ marks the one in use."""
+        """List the Dictionaries Dir's files, keeping the selection; ✓ and a number mark the ones
+        in use, in their order of priority."""
         selected = self._selected_dictionary()
-        active = self._dict_combo.currentData() or ""
+        active = self._dictionaries[0] if self._dictionaries else ""
         self._dict_list.blockSignals(True)
         self._dict_list.clear()
-        for i in range(1, self._dict_combo.count()):  # skip (none)
-            path = self._dict_combo.itemData(i)
-            in_use = path == active
-            item = QListWidgetItem(("✓ " if in_use else "    ") + Path(path).name)
+        files = self._dict_files()
+        files += [p for p in self._dictionaries if not any(Path(p) == Path(f) for f in files)]
+        for path in files:
+            rank = next((i for i, p in enumerate(self._dictionaries, 1) if Path(p) == Path(path)), 0)
+            in_use = rank > 0
+            item = QListWidgetItem((f"✓{rank}  " if in_use else "        ") + Path(path).name)
             item.setData(Qt.ItemDataRole.UserRole, path)
             item.setToolTip(_native(path))
             if in_use:
@@ -1352,7 +1358,12 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Edit…", lambda: self._walk_dictionary(path))
         menu.addAction("Open", lambda: self._open_dictionary(path))
-        menu.addAction("Use for Conversions", lambda: self._use_dictionary(path))
+        if any(Path(p) == Path(path) for p in self._dictionaries):
+            menu.addAction("Stop Using", lambda: self._set_dictionaries(
+                [p for p in self._dictionaries if Path(p) != Path(path)]))
+        else:
+            menu.addAction("Use for Conversions", lambda: self._use_dictionary(path))
+        menu.addAction("Choose Dictionaries…", self._choose_dictionaries)
         menu.addAction("Reveal in Explorer", lambda: self._reveal(Path(path)))
         menu.addSeparator()
         menu.addAction("Delete…", lambda: self._delete_dictionary(path))
@@ -1361,9 +1372,8 @@ class MainWindow(QMainWindow):
     def _delete_dictionary(self, path: str):
         if not self._delete_paths([Path(path)]):
             return
-        if self._dict_combo.currentData() == path:  # it was in use: use none
-            _select_data(self._dict_combo, "")
-        self._populate_dictionaries()
+        # If it was in use, stop using it
+        self._set_dictionaries([p for p in self._dictionaries if Path(p) != Path(path)])
 
     def _open_dictionary(self, path: str):
         if not path:
@@ -1374,9 +1384,9 @@ class MainWindow(QMainWindow):
             os.startfile(path)
 
     def _use_dictionary(self, path: str):
-        if path:
-            _select_data(self._dict_combo, path)
-            self._populate_dict_list()
+        """Use path too, after (so with less priority than) the ones already in use."""
+        if path and not any(Path(p) == Path(path) for p in self._dictionaries):
+            self._set_dictionaries(self._dictionaries + [path])
 
     def _walk_dictionary(self, path: str):
         """Go through a dictionary's own entries in the word list window."""
@@ -1416,7 +1426,7 @@ class MainWindow(QMainWindow):
         if dialog.target is None or not dialog.target.exists():
             return
         self._populate_dictionaries()
-        if not self._dict_combo.currentData():  # nothing in use yet: use the new one
+        if not self._dictionaries:  # nothing in use yet: use the new one
             self._use_dictionary(str(dialog.target))
         for i in range(self._dict_list.count()):
             if Path(self._dict_list.item(i).data(Qt.ItemDataRole.UserRole)) == dialog.target:
@@ -1441,7 +1451,7 @@ class MainWindow(QMainWindow):
             return
         path.write_text(NEW_DICTIONARY, encoding="utf-8")
         self._populate_dictionaries()
-        if not self._dict_combo.currentData():  # nothing in use yet: use the new one
+        if not self._dictionaries:  # nothing in use yet: use the new one
             self._use_dictionary(str(path))
         for i in range(self._dict_list.count()):
             if Path(self._dict_list.item(i).data(Qt.ItemDataRole.UserRole)) == path:
@@ -1455,8 +1465,8 @@ class MainWindow(QMainWindow):
         self._update_entry_status()
 
     def _entry_target(self) -> str:
-        """The dictionary Add to Dictionary writes to: the selected one, else the one in use."""
-        return self._selected_dictionary() or self._dict_combo.currentData() or ""
+        """The dictionary Add to Dictionary writes to: the selected one, else the first in use."""
+        return self._selected_dictionary() or (self._dictionaries[0] if self._dictionaries else "")
 
     def _update_entry_status(self, *_):
         word, target = self._entry_word.text().strip(), self._entry_target()
@@ -1524,7 +1534,7 @@ class MainWindow(QMainWindow):
         self._save_settings()
         if not self._check_model_files():
             return False
-        settings = replace(self._tts_settings(), dictionary="")
+        settings = replace(self._tts_settings(), dictionaries=[])
 
         def run():
             ensure_punkt()
@@ -1541,12 +1551,12 @@ class MainWindow(QMainWindow):
         """
         if self._worker is not None:
             return False
-        settings = replace(self._tts_settings(), dictionary="")
+        settings = replace(self._tts_settings(), dictionaries=[])
         if line:
             PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
             test_dict = PREVIEW_DIR / "entry_test.txt"
             test_dict.write_text(line + "\n", encoding="utf-8")
-            settings = replace(settings, dictionary=str(test_dict))
+            settings = replace(settings, dictionaries=[str(test_dict)])
         self._save_settings()
         if not self._check_model_files():
             return False
@@ -1924,23 +1934,12 @@ class MainWindow(QMainWindow):
 
     # ── Conversion ────────────────────────────────────────────────────────────
 
-    def _edit_dictionary(self):
-        path = self._dict_combo.currentData() or ""
-        if not path:
-            QMessageBox.information(self, "No Dictionary",
-                                    "Pick a dictionary first. Put .txt dictionaries in the Dictionaries Dir "
-                                    "(copy dictionary.example.txt from the program folder to start one).")
-            return
-        if not os.path.isfile(path):
-            QMessageBox.warning(self, "Dictionary Missing", f"{path} not found.")
-            return
-        os.startfile(path)
-
     def _check_model_files(self) -> bool:
         files = [self._model_field.text().strip(), self._voices_field.text().strip()]
-        dictionary = self._dict_combo.currentData() or ""
-        if dictionary and not os.path.isfile(dictionary):
-            QMessageBox.warning(self, "Dictionary Missing", f"{dictionary} not found.")
+        missing = [p for p in self._dictionaries if not os.path.isfile(p)]
+        if missing:
+            QMessageBox.warning(self, "Dictionary Missing", "Not found:\n" + "\n".join(missing)
+                                + "\n\nClick Dictionaries in Settings to choose again.")
             return False
         if self._engine() != "onnx":
             return True
@@ -2289,16 +2288,15 @@ class MainWindow(QMainWindow):
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-class RefreshingComboBox(QComboBox):
-    """A combo box that calls refresh() just before its list opens."""
+class DialogComboBox(QComboBox):
+    """Looks like a combo box, but opening it calls open_dialog() instead of showing a list."""
 
-    def __init__(self, refresh, parent=None):
+    def __init__(self, open_dialog, parent=None):
         super().__init__(parent)
-        self._refresh = refresh
+        self._open_dialog = open_dialog
 
     def showPopup(self):
-        self._refresh()
-        super().showPopup()
+        self._open_dialog()
 
 
 def _delete_label(paths: list[Path]) -> str:
@@ -2383,6 +2381,9 @@ def _load_settings() -> dict:
     if SETTINGS_PATH.exists():
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if "dictionaries" not in data:  # saved when there could only be one
+                data["dictionaries"] = [data["dictionary"]] if data.get("dictionary") else []
+            data.pop("dictionary", None)
             return {**DEFAULT_SETTINGS, **data}
         except Exception:
             pass

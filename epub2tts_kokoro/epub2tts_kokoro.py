@@ -309,9 +309,10 @@ def build_parser():
                    help="list the voices in --onnx-voices (or Edge's, with --engine edge) and exit")
 
     g = parser.add_argument_group("pronunciation")
-    g.add_argument("--dictionary", metavar="FILE",
+    g.add_argument("--dictionary", metavar="FILE", action="append",
                    help="pronunciation dictionary: 'word = /phonemes/' or 'word = respelling' per line "
-                        "(see dictionary.example.txt)")
+                        "(see dictionary.example.txt). Repeat it to use several, highest priority "
+                        "first: a word's entry in an earlier one wins")
     g.add_argument("--phonemes", metavar="TEXT",
                    help="print the phonemes the engine would speak for TEXT ('-' reads stdin) and exit")
 
@@ -396,13 +397,14 @@ def main():
         read_titles=not args.notitles,
         provider=args.provider,
         phonemizer=args.phonemizer,
-        dictionary=args.dictionary or "",
+        dictionaries=args.dictionary or [],
     )
     if settings.engine != "edge" and settings.lang == "" and settings.voice[:1] not in ONNX_LANGS:
         parser.error(f"can't tell the language of speaker '{settings.voice}', use --lang")
 
-    if args.dictionary and not os.path.isfile(args.dictionary):
-        parser.error(f"dictionary {args.dictionary} not found")
+    for path in settings.dictionaries:
+        if not os.path.isfile(path):
+            parser.error(f"dictionary {path} not found")
 
     if args.phonemes is not None:
         if args.engine == "edge":

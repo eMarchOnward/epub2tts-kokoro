@@ -42,7 +42,10 @@ class Job:
 
     def tts_settings(self) -> TtsSettings:
         known = {f.name for f in fields(TtsSettings)}
-        return TtsSettings(**{k: v for k, v in self.settings.items() if k in known})
+        s = {k: v for k, v in self.settings.items() if k in known}
+        if "dictionaries" not in s and self.settings.get("dictionary"):  # queued before multiple
+            s["dictionaries"] = [self.settings["dictionary"]]
+        return TtsSettings(**s)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Job":

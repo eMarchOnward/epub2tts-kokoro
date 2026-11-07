@@ -67,10 +67,10 @@ Run `epub2tts-kokoro --help` for the full list with defaults. The source can be 
 * `--sample TEXT` (`-` reads stdin) with `--format wav|mp3|m4a` - speak a short text to a file named after the settings, e.g. `us_adam_spd95_sp25s_cp10s.wav`, in `./samples` by default
 * `--onnx-model FILE`, `--onnx-voices FILE`, `--provider NAME`, `--list-voices`
 
-* `--dictionary FILE` - pronunciation dictionary (below), `--phonemes TEXT` - print the phonemes the engine would speak and exit
+* `--dictionary FILE` - pronunciation dictionary (below); repeat it to use several, most important first (a word's entry in an earlier one wins), `--phonemes TEXT` - print the phonemes the engine would speak and exit
 
 ### Pronunciation dictionary
-For scientific or foreign terms, give `--dictionary FILE` (or **Dictionary** in the GUI) a text file with one entry per line:
+For scientific or foreign terms, give `--dictionary FILE` (or **Dictionaries** in the GUI, where you can tick several and put them in order) a text file with one entry per line:
 ```
 Archaeopteryx = /ˌɑɹkiˈɑptəɹɪks/   # exact phonemes
 Nguyen = win                       # sounds-like respelling
@@ -114,7 +114,7 @@ English text is turned into phonemes with [Misaki](https://github.com/hexgrad/mi
 - Drop links from your browser on the window (or use **Add Web Article…**, Ctrl+L) to save a page's main text, without menus, ads or comments, as `Inputs/Web/<site>/<date> <title>.md`. Review and edit it first, then **Save** or **Save & Convert**. For pages that block downloads, save them from the browser and drop the `.html` file.
 - Click **Help** (or press F1) for a full guide, including how to write a pronunciation dictionary.
 - Use the **Sandbox** tab to try settings on a short text: **▶ Play** speaks it without saving, **Convert Sample** saves it to `Outputs/samples` named after the settings.
-- Put pronunciation dictionaries (`.txt`) in the **Dictionaries Dir** and pick one, or *(none)*, from the **Dictionary** list. The **Dictionaries** tab lists them (double-click to open in your text editor; **Edit** walks through a dictionary's entries to listen to and change them), creates new ones, and builds entries: type a word and how it sounds (`fanner uh ZOH ik`), hear it before and after, turn it into phonemes, and add it to a dictionary. **New from Word List…** / **Add Words…** walk through a list of words: play each one, respell and **Accept** the ones that sound wrong, **Skip** the rest; only accepted words are added.
+- Put pronunciation dictionaries (`.txt`) in the **Dictionaries Dir** and click **Dictionaries** to tick the ones to use and put them in order, most important first (a word's entry in an earlier one wins). The **Dictionaries** tab lists them (double-click to open in your text editor; **Edit** walks through a dictionary's entries to listen to and change them), creates new ones, and builds entries: type a word and how it sounds (`fanner uh ZOH ik`), hear it before and after, turn it into phonemes, and add it to a dictionary. **New from Word List…** / **Add Words…** walk through a list of words: play each one, respell and **Accept** the ones that sound wrong, **Skip** the rest; only accepted words are added.
 - Select `.txt`/`.md` files or book folders in the **Inputs** tab and click **Convert Selected**. `#` headings become chapters; Markdown syntax is stripped.
 - **Preset** saves the engine, model, voice, speed and pause settings under a name, to bring them back with one pick.
 - **Output** can be an M4B audiobook with chapters, one `.m4a` per chapter, or a single `.m4a`.
