@@ -187,6 +187,12 @@ plenty; 128k is the safe default.</td></tr>
 <tr><th>Provider</th><td>The ONNX Runtime backend. <i>Default</i> (CPU) works everywhere.
 GPU providers appear here only if a GPU build of ONNX Runtime is installed
 (for example <code>onnxruntime-directml</code> or <code>onnxruntime-gpu</code>).</td></tr>
+<tr><th>Phonemizer</th><td>How English text is turned into sounds before Kokoro reads it.
+<i>Misaki</i> (the default) is what Kokoro was trained with: it knows words with two
+pronunciations (read/read, lead/lead), says numbers and abbreviations well, and writes sounds the
+way the model learned them. <i>espeak</i> is what this engine used before; pick it to compare,
+or if a book sounds better with it. Other languages always use espeak. Changing it re-renders
+chapters you've already converted.</td></tr>
 <tr><th>Read chapter titles</th><td>Speak each chapter's title before its text.</td></tr>
 <tr><th>Trim silence</th><td>Trims the model's own silence where long sentences are split up.
 Usually best left on.</td></tr>
@@ -332,10 +338,12 @@ their names.</p>
 <p class="tip">Copying from Show Phonemes is the surest way to get symbols the model knows. If an
 entry uses a symbol it doesn't know, the Console warns you and that symbol is skipped. Two common
 keyboard lookalikes are fixed for you: a plain <code>g</code> becomes <code>ɡ</code>, and an
-apostrophe <code>'</code> becomes the stress mark <code>ˈ</code>. Stress marks are also moved to
-just before their vowel, the way the model learned them: most dictionaries write Goldbach as
-<code>/ˈɡoʊldbɑːx/</code>, which the model would read as "a-Goldbach", so it's read as
-<code>/ɡˈoʊldbɑːx/</code>.</p>
+apostrophe <code>'</code> becomes the stress mark <code>ˈ</code>. You can write standard IPA, as
+dictionaries and Gemini do; it's converted to the form the model learned. Stress marks are moved
+to just before their vowel: most dictionaries write Goldbach as <code>/ˈɡoʊldbɑːx/</code>, which
+the model would read as "a-Goldbach", so it's read as <code>/ɡˈoʊldbɑːx/</code>. For English, an
+<code>r</code> becomes <code>ɹ</code> (the model's <code>r</code> is a rolled r), and syllable
+dots (<code>ɡoʊld.bɑːx</code>) and tie bars (<code>t͡ʃ</code>) are dropped.</p>
 
 <h2 id="cleanup"><a name="cleanup"></a>Automatic text clean-up</h2>
 <p>Book text is full of things that read badly aloud. When an EPUB is extracted, the text is
@@ -394,7 +402,7 @@ convert again; finished chapters are kept.</li>
 EPUB ─ ebooklib + BeautifulSoup ─▶ chapters ─ text clean-up ─▶ NN Title.txt, cover.png, book.json
                                                         (you can edit these before converting)
 .txt / .md / folder ─ Markdown parsing + clean-up ─▶ chapters ─▶ paragraphs
-paragraph ─ NLTK sentence split ─ numbers ─ dictionary ─ espeak-ng ─▶ phonemes
+paragraph ─ NLTK sentence split ─ numbers ─ dictionary ─ Misaki or espeak-ng ─▶ phonemes
 phonemes + voice style ─ Kokoro-82M (ONNX Runtime) ─▶ 24 kHz audio
 chapter audio (cached WAV) ─ ffmpeg (AAC) + mutagen (cover) ─▶ .m4b / .m4a
 </pre>
@@ -407,14 +415,20 @@ Voices are style vectors, so blending two voices is a weighted average of their 
 ONNX, run by Microsoft's ONNX Runtime. Fast on CPU, small, with no PyTorch needed.
 It also handles splitting long text into batches (the model takes at most 510 phonemes at a
 time) and the sentence/clause pauses.</td></tr>
-<tr><th>espeak-ng</th><td>Converts text to phonemes for the ONNX engine (via the
-<code>phonemizer</code> and <code>espeakng-loader</code> packages, so no separate install is
-needed). It does no number normalisation, which is why years, decimals and money are spelled
-out before it sees them (with <code>num2words</code>).</td></tr>
-<tr><th>PyTorch + Misaki</th><td>The alternative Kokoro engine (<code>--engine torch</code> on
-the command line): the original <code>kokoro</code> package, with Misaki, Kokoro's
-own grapheme-to-phoneme library (dictionary-based, with spaCy and espeak-ng fallbacks). It's
-slower on CPU but can use CUDA, ROCm, Intel XPU and Apple MPS GPUs.</td></tr>
+<tr><th>Misaki</th><td>Kokoro's own grapheme-to-phoneme library, the one its training data
+was made with. It tags each word's part of speech with spaCy (so "read" can be present or past),
+looks words up in its own pronunciation lists, and asks espeak-ng only about words it doesn't
+know. It writes each diphthong as one capital letter (<code>O</code> for the "o" in go,
+<code>A</code>, <code>I</code>, <code>W</code>, <code>Y</code>) and uses <code>ʤ</code>,
+<code>ʧ</code>. Used for English by both Kokoro engines, unless Phonemizer is set to espeak.</td></tr>
+<tr><th>espeak-ng</th><td>Converts text to phonemes for other languages, for words Misaki doesn't
+know, and for English when Phonemizer is set to espeak (via the <code>phonemizer</code> and
+<code>espeakng-loader</code> packages, so no separate install is needed). It does no number
+normalisation, which is why years, decimals, money and times are spelled out first (with
+<code>num2words</code>).</td></tr>
+<tr><th>PyTorch</th><td>The alternative Kokoro engine (<code>--engine torch</code> on
+the command line): the original <code>kokoro</code> package. It's slower on CPU but can use
+CUDA, ROCm, Intel XPU and Apple MPS GPUs.</td></tr>
 <tr><th>edge-tts</th><td>Microsoft Edge's online "Read aloud" voices. Each paragraph is sent to
 Microsoft and comes back as 24 kHz MP3, which is decoded and handled like Kokoro's audio. Four
 paragraphs are requested at a time; a failed request is retried three times (after 2, 4 and
@@ -432,12 +446,16 @@ clearly more text, which happens when an article is split up by adverts or tease
 </table>
 <h3>Details</h3>
 <ul>
-<li><b>Dictionary with the ONNX engine:</b> espeak-ng needs whole sentences to get context right
+<li><b>Dictionary phonemes</b> are written as standard IPA and converted when the dictionary
+loads: stress marks move to just before their vowel, an English <code>r</code> becomes
+<code>ɹ</code>, syllable dots and tie bars are dropped, and for Misaki the diphthongs become its
+capital letters.</li>
+<li><b>Dictionary with Misaki</b> (both engines): phoneme entries are passed to Misaki in its own
+<code>[word](/phonemes/)</code> markup, so the words around them keep their context.</li>
+<li><b>Dictionary with espeak-ng:</b> espeak-ng needs whole sentences to get context right
 (on its own, a trailing "a" is read as the letter A). The sentence is phonemized with a made-up
 stand-in word in place of each dictionary word, and the stand-ins' phonemes are then swapped
 for the dictionary's. Respellings are plain text substitutions.</li>
-<li><b>Dictionary with the torch engine:</b> phoneme entries are passed to Misaki in its own
-<code>[word](/phonemes/)</code> markup; English only.</li>
 <li><b>Caching:</b> each chapter's audio is stored as a WAV named after a hash of the chapter
 text and every setting that affects the sound (including the dictionary's contents), so only
 changed chapters are re-rendered.</li>

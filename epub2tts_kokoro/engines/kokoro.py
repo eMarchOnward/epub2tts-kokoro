@@ -2,11 +2,12 @@
 
 import os
 import re
+import threading
 from pathlib import Path
 
 import numpy as np
 
-from ..dictionary import pronouncer_for
+from ..dictionary import pronouncer_for, to_misaki
 from ..epub2tts_kokoro import ONNX_LANGS
 from ..settings import TtsSettings
 from ..textnorm import spoken_numbers
@@ -41,6 +42,30 @@ def _load_kokoro(model_path: str, voices_path: str, provider: str):
     return _kokoro_cache[key]
 
 
+_misaki_cache: dict = {}
+_misaki_lock = threading.Lock()
+
+
+def _misaki_g2p(british: bool):
+    """Misaki's English G2P (spaCy + its own lexicon, espeak for unknown words), loaded once."""
+    if british not in _misaki_cache:
+        from misaki import en, espeak
+        print("Loading Misaki phonemizer…")
+        _misaki_cache[british] = en.G2P(trf=False, british=british,
+                                        fallback=espeak.EspeakFallback(british=british))
+    return _misaki_cache[british]
+
+
+def misaki_text(text: str, pronouncer, british: bool) -> str:
+    """Text for Misaki, with dictionary phonemes inline as [word](/phonemes/)."""
+    if not pronouncer:
+        return text
+    # Keep spaces around the inline [word](/phonemes/) so misaki sees it as its own token
+    return " ".join(f"[{word.replace('[', '').replace(']', '')}](/{to_misaki(seg, british)}/)"
+                    if word else seg.strip()
+                    for seg, word in pronouncer.split(text) if word or seg.strip())
+
+
 # A made-up word espeak pronounces consistently, used to hold a dictionary word's place
 _STAND_IN = "Zorbex"
 
@@ -61,9 +86,20 @@ class OnnxSpeaker(SpeakerBase):
         self.pronouncer = pronouncer_for(settings)
         if self.pronouncer:
             self.pronouncer.check_symbols(self.kokoro.tokenizer.vocab)
+        # Misaki only does English; other languages stay on espeak
+        self.misaki = None
+        if settings.phonemizer == "misaki" and settings.language in ("en-us", "en-gb"):
+            self.british = settings.language == "en-gb"
+            self.misaki = _misaki_g2p(self.british)
 
     def _espeak(self, text: str) -> str:
         return self.kokoro.tokenizer.phonemize(text, self.s.language)
+
+    def _misaki_phonemes(self, text: str) -> str:
+        with _misaki_lock:
+            ps = self.misaki(misaki_text(text, self.pronouncer, self.british))[0]
+        vocab = self.kokoro.tokenizer.vocab
+        return "".join(c for c in ps if c in vocab).strip()
 
     def _stand_in_pattern(self) -> re.Pattern:
         """Matches espeak's phonemes for _STAND_IN, whatever stress it gets."""
@@ -76,7 +112,11 @@ class OnnxSpeaker(SpeakerBase):
     def phonemes(self, text: str) -> str:
         text = prepare_text(text)
         if self.s.language.startswith("en"):
-            text = spoken_numbers(text)  # espeak-ng reads 1859 as "one thousand eight hundred..."
+            # espeak-ng reads 1859 as "one thousand eight hundred..."; Misaki does that one
+            # right, but reads 10:30 as "ten: thirty"
+            text = spoken_numbers(text)
+        if self.misaki:
+            return self._misaki_phonemes(text)
         if not self.pronouncer:
             return self._espeak(text)
         segments = self.pronouncer.split(text)
@@ -155,9 +195,7 @@ class TorchSpeaker(SpeakerBase):
             return text
         if not self.inline_phonemes:
             return self.pronouncer.respell(text)
-        # Keep spaces around the inline [word](/phonemes/) so misaki sees it as its own token
-        return " ".join(f"[{word.replace('[', '').replace(']', '')}](/{seg}/)" if word else seg.strip()
-                        for seg, word in self.pronouncer.split(text) if word or seg.strip())
+        return misaki_text(text, self.pronouncer, self.pipeline.lang_code == "b")
 
     def phonemes(self, text: str) -> str:
         return self.pipeline.g2p(self._misaki_text(text))[0]

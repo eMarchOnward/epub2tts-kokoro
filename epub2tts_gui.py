@@ -80,6 +80,7 @@ DEFAULT_SETTINGS: dict = {
     "trim": True,
     "read_titles": True,
     "provider": "",
+    "phonemizer": "misaki",
     "dictionary": "",
     "dictionary_dir": "",
     "presets": {},
@@ -96,7 +97,7 @@ DEFAULT_SETTINGS: dict = {
 }
 
 # What a preset holds: the engine, model, voice, speed and pause settings
-PRESET_KEYS = ("engine", "model_path", "voices_path", "provider", "voice", "blend_voice", "blend_amount",
+PRESET_KEYS = ("engine", "model_path", "voices_path", "provider", "phonemizer", "voice", "blend_voice", "blend_amount",
                "lang", "edge_locale", "edge_voice", "edge_pitch", "speed", "sentence_pause",
                "clause_pause", "paragraph_pause", "chapter_pause", "trim", "read_titles")
 
@@ -390,6 +391,7 @@ class MainWindow(QMainWindow):
             "trim":            self._trim_check.isChecked(),
             "read_titles":     self._titles_check.isChecked(),
             "provider":        self._provider_combo.currentData() or "",
+            "phonemizer":      self._phonemizer_combo.currentData(),
             "dictionary":      self._dict_combo.currentData() or "",
             "dictionary_dir":  self._dict_dir_field.text().strip(),
             "output_mode":     self._mode_combo.currentData(),
@@ -432,6 +434,7 @@ class MainWindow(QMainWindow):
         self._trim_check.setChecked(s["trim"])
         self._titles_check.setChecked(s["read_titles"])
         _select_data(self._provider_combo, s["provider"])
+        _select_data(self._phonemizer_combo, s["phonemizer"])
         if not s["dictionary_dir"] and s["dictionary"]:
             # Settings from before the Dictionaries Dir: use the current dictionary's folder
             s["dictionary_dir"] = str(Path(s["dictionary"]).parent)
@@ -470,7 +473,7 @@ class MainWindow(QMainWindow):
             speed=s["speed"], sentence_pause=s["sentence_pause"], clause_pause=s["clause_pause"],
             trim=s["trim"], paragraph_pause=s["paragraph_pause"],
             chapter_pause=s["chapter_pause"], read_titles=s["read_titles"],
-            provider=s["provider"], dictionary=s["dictionary"],
+            provider=s["provider"], phonemizer=s["phonemizer"], dictionary=s["dictionary"],
         )
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -620,6 +623,15 @@ class MainWindow(QMainWindow):
         self._provider_combo.setToolTip("ONNX Runtime execution provider (CPU, CUDA, DirectML, …)")
         self._provider_combo.currentIndexChanged.connect(self._save_settings)
         self._provider_box = _hbox(QLabel("Provider:"), self._provider_combo)
+        self._phonemizer_combo = QComboBox()
+        self._phonemizer_combo.addItem("Misaki", "misaki")
+        self._phonemizer_combo.addItem("espeak", "espeak")
+        self._phonemizer_combo.setToolTip(
+            "How English text is turned into sounds before Kokoro reads it.\n"
+            "Misaki is what Kokoro was trained with: better at words like read/read and at numbers.\n"
+            "espeak is what this engine used before. Other languages always use espeak.")
+        self._phonemizer_combo.currentIndexChanged.connect(self._save_settings)
+        self._phonemizer_box = _hbox(QLabel("Phonemizer:"), self._phonemizer_combo)
         # Presets: named sets of the engine, model, voice, speed and pause settings
         self._preset_combo = QComboBox()
         self._preset_combo.setMinimumWidth(180)
@@ -638,6 +650,8 @@ class MainWindow(QMainWindow):
         row.addWidget(self._engine_combo)
         row.addSpacing(16)
         row.addWidget(self._provider_box)
+        row.addSpacing(16)
+        row.addWidget(self._phonemizer_box)
         row.addStretch()
         row.addWidget(QLabel("Preset:"))
         row.addWidget(self._preset_combo)
@@ -1649,6 +1663,7 @@ class MainWindow(QMainWindow):
         self._kokoro_voice_box.setVisible(not edge)
         self._edge_voice_box.setVisible(edge)
         self._provider_box.setVisible(engine == "onnx")
+        self._phonemizer_box.setVisible(engine == "onnx")
         self._onnx_pauses_box.setVisible(engine == "onnx")
         self._trim_check.setVisible(engine == "onnx")
         self._speed_spin.setToolTip("Reading speed" if edge else "Reading speed (kokoro-onnx accepts 0.5–2.0)")
@@ -2311,7 +2326,7 @@ def _hbox(*items) -> QWidget:
     return w
 
 
-_IPA_VOWELS = set("aeiouyɑɐɒæɛɜɪʊʌəɚɝɔøœɘɵɤɯᵻ")
+_IPA_VOWELS = set("aeiouyɑɐɒæɛɜɪʊʌəɚɝɔøœɘɵɤɯᵻAIOQWY")  # capitals: Misaki diphthongs
 
 
 def _respelling_phonemes(speaker, respelling: str) -> str:

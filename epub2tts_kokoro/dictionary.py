@@ -102,15 +102,39 @@ _VOWELS = "aeiouyæɐɑɒɔəɚɛɜɝɪɨʊʌøœɤɯɵɘɞʏᵻAIOQWY"
 _EARLY_STRESS = re.compile(f"([ˈˌ])([^{_VOWELS}ˈˌ\\s]+)(?=[{_VOWELS}])")
 
 
-def _fix_phonemes(ps: str) -> str:
-    return _EARLY_STRESS.sub(r"\2\1", ps.translate(_PHONEME_LOOKALIKES))
+# Syllable dots (ˈɡoʊld.bɑːx) would be read as full stops, and the model has no tie bars (t͡ʃ)
+_DROP = str.maketrans("", "", ".͜͡")
+
+
+def _fix_phonemes(ps: str, english: bool = True) -> str:
+    """Standard IPA, as dictionaries and Gemini write it, in the form Kokoro learned."""
+    ps = ps.translate(_PHONEME_LOOKALIKES).translate(_DROP)
+    if english:  # English IPA often writes the English r as r, which is the model's rolled r
+        ps = ps.replace("r", "ɹ")
+    return _EARLY_STRESS.sub(r"\2\1", ps)
+
+
+# Misaki, the phonemizer Kokoro was trained with, writes each diphthong as one capital letter
+_MISAKI = [("eɪ", "A"), ("aɪ", "I"), ("aʊ", "W"), ("ɔɪ", "Y"), ("dʒ", "ʤ"), ("tʃ", "ʧ")]
+# American: the "o" in go is O, r-coloured vowels are vowel + ɹ, and there are no long vowels
+_MISAKI_US = [("əʊ", "O"), ("oʊ", "O"), ("ɝ", "ɜɹ"), ("ɚ", "əɹ"), ("ː", "")]
+# British: the "o" in go is Q, and there are no r-coloured vowels
+_MISAKI_GB = [("əʊ", "Q"), ("oʊ", "Q"), ("ɝ", "ɜː"), ("ɚ", "ə")]
+
+
+def to_misaki(ps: str, british: bool = False) -> str:
+    """espeak-style phonemes (ɡˈoʊldbɑːx) in Misaki's notation (ɡˈOldbɑx)."""
+    for a, b in _MISAKI + (_MISAKI_GB if british else _MISAKI_US):
+        ps = ps.replace(a, b)
+    return ps
 
 
 class Pronouncer:
     """Applies a pronunciation dictionary: respellings as text, phoneme entries as segments."""
 
-    def __init__(self, entries: dict[str, str]):
-        self.phonemes = {k: _fix_phonemes(v[1:-1].strip()) for k, v in entries.items()
+    def __init__(self, entries: dict[str, str], language: str = "en-us"):
+        english = language.startswith("en")
+        self.phonemes = {k: _fix_phonemes(v[1:-1].strip(), english) for k, v in entries.items()
                          if len(v) > 2 and v[0] == v[-1] == "/"}
         self.respellings = {k: v for k, v in entries.items() if k not in self.phonemes}
         self._respell_re = self._pattern(self.respellings)
@@ -153,4 +177,4 @@ def pronouncer_for(settings) -> "Pronouncer | None":
         return None
     entries = load_dictionary(settings.dictionary)
     print(f"Loaded {len(entries)} dictionary entries from {Path(settings.dictionary).name}")
-    return Pronouncer(entries)
+    return Pronouncer(entries, settings.language)

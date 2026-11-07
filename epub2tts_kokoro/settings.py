@@ -30,6 +30,7 @@ class TtsSettings:
     chapter_pause: float = 2.0    # seconds
     read_titles: bool = True
     provider: str = ""            # ONNX Runtime execution provider ("" = default)
+    phonemizer: str = "misaki"    # onnx only: "misaki" (English; others use espeak) or "espeak"
     dictionary: str = ""          # pronunciation dictionary file ("" = none)
 
     @property
@@ -50,6 +51,8 @@ class TtsSettings:
         del d["voices_path"], d["provider"]
         for k in _EDGE_ONLY if self.engine != "edge" else _KOKORO_ONLY:
             del d[k]
+        if self.engine != "onnx":
+            del d["phonemizer"]
         d["text_version"] = TEXT_VERSION
         if self.dictionary:
             # Editing the dictionary should re-render, so key on its contents
@@ -99,6 +102,8 @@ def sample_stem(s: TtsSettings, paragraphs: int = 1) -> str:
         parts += [f"sp{_hundredths(s.sentence_pause)}s", f"cp{_hundredths(s.clause_pause)}s"]
         if not s.trim:
             parts.append("notrim")
+        if s.phonemizer == "espeak":
+            parts.append("espeak")
     if paragraphs > 1:
         parts.append(f"pp{_hundredths(s.paragraph_pause)}s")
     if s.dictionary:

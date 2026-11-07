@@ -75,7 +75,7 @@ For scientific or foreign terms, give `--dictionary FILE` (or **Dictionary** in 
 Archaeopteryx = /ˌɑɹkiˈɑptəɹɪks/   # exact phonemes
 Nguyen = win                       # sounds-like respelling
 ```
-Matching is whole-word and case-insensitive. Phoneme entries are injected into Misaki as `[word](/phonemes/)` with the torch engine (English voices), and spliced into the espeak-ng phonemes with the onnx engine; respellings work with both. Use `--phonemes "text"` (or **Show Phonemes** in the Sandbox) to see what the engine says now, then copy and fix it. See `dictionary.example.txt`.
+Matching is whole-word and case-insensitive. Write phonemes as standard IPA: stress marks are moved to just before their vowel (Kokoro reads `/ˈɡoʊldbɑːx/` as "a-Goldbach"), an English `r` becomes `ɹ`, and syllable dots and tie bars are dropped. Phoneme entries are injected into Misaki as `[word](/phonemes/)` (in Misaki's notation) for English voices, and spliced into the espeak-ng phonemes otherwise; respellings work with both. Use `--phonemes "text"` (or **Show Phonemes** in the Sandbox) to see what the engine says now, then copy and fix it. See `dictionary.example.txt`.
 
 ### Text clean-up
 Extracting an EPUB writes text that is already rewritten for reading aloud, so you can check and edit it in the `.txt` files; the same clean-up runs again when a `.txt`/`.md` is converted (it's English-only, and running it twice changes nothing):
@@ -87,13 +87,15 @@ Extracting an EPUB writes text that is already rewritten for reading aloud, so y
 * ALL-CAPS titles are title-cased; a short ALL-CAPS first line is used as the chapter title when the EPUB has no proper heading, and a title-only page is merged into the next chapter
 * Leftover HTML/Markdown, soft hyphens, `http://`/`www.` prefixes and stray spaces are removed
 
-With the onnx engine (espeak-ng doesn't normalise numbers), years, decimals, money and times are also spoken properly at conversion time: `1859` → eighteen fifty-nine, `the 1990s`, `3.14` → three point one four, `$5.99` → five dollars and ninety-nine cents, `10:30`.
+With the onnx engine (espeak-ng doesn't normalise numbers, and Misaki reads `10:30` as "ten: thirty"), years, decimals, money and times are also spoken properly at conversion time: `1859` → eighteen fifty-nine, `the 1990s`, `3.14` → three point one four, `$5.99` → five dollars and ninety-nine cents, `10:30`.
 
 ### Using the ONNX engine
 1. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) into `models/` (a smaller `kokoro-v1.0.int8.onnx` is also available)
 2. `epub2tts-kokoro mybook.txt` (ONNX is the default engine; add `--engine torch` for PyTorch)
 
 Use `--provider` to pick an ONNX Runtime execution provider (e.g. `DmlExecutionProvider` with `onnxruntime-directml` installed).
+
+English text is turned into phonemes with [Misaki](https://github.com/hexgrad/misaki), the phonemizer Kokoro was trained with (it handles homographs like read/read and writes sounds in the model's own notation); other languages use espeak-ng. `--phonemizer espeak` uses espeak-ng for English too, as older versions did.
 
 ## Deactivate virtual environment
 `deactivate`

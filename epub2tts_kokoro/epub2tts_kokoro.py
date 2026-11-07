@@ -352,6 +352,9 @@ def build_parser():
                    help="kokoro-onnx voices file")
     g.add_argument("--provider", default="",
                    help="ONNX Runtime execution provider, e.g. CUDAExecutionProvider")
+    g.add_argument("--phonemizer", choices=["misaki", "espeak"], default="misaki",
+                   help="turns English text into phonemes: misaki (what Kokoro was trained with) or "
+                        "espeak (default: misaki; other languages always use espeak)")
     return parser
 
 def main():
@@ -392,6 +395,7 @@ def main():
         chapter_pause=args.chapter_pause,
         read_titles=not args.notitles,
         provider=args.provider,
+        phonemizer=args.phonemizer,
         dictionary=args.dictionary or "",
     )
     if settings.engine != "edge" and settings.lang == "" and settings.voice[:1] not in ONNX_LANGS:
