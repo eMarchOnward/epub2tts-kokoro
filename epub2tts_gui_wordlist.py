@@ -269,7 +269,7 @@ class WordListDialog(QDialog):
         self.accept_btn.clicked.connect(self._accept_word)
         row.addWidget(self.back_btn)
         row.addWidget(self.done_btn)
-        self.remove_btn = QPushButton("&Remove…")
+        self.remove_btn = QPushButton("&Remove")
         self.remove_btn.setToolTip("Take this word out of the dictionary (Alt+R)")
         self.remove_btn.clicked.connect(self._remove_word)
         self.remove_btn.hide()
@@ -380,10 +380,6 @@ class WordListDialog(QDialog):
 
     def _remove_word(self):
         word = self.word
-        if QMessageBox.question(self, "Remove Entry", f"Remove {word} from {self.target.name}?",
-                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-            return
         try:
             remove_entry(str(self.target), word)
         except (OSError, UnicodeDecodeError) as e:

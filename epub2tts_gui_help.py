@@ -312,7 +312,7 @@ dictionary, for comparison.</li>
 or use <b>Get Phonemes</b>. Clearing Sounds like brings the current entry back.</li>
 <li><b>✓ Accept</b> saves the change straight away; comments on the line are kept. <b>Skip</b> leaves
 the entry as it is, undoing anything you typed. <b>Done</b> stops part-way.</li>
-<li><b>Remove…</b> takes the word out of the dictionary, after asking, along with any comment on its
+<li><b>Remove</b> takes the word out of the dictionary straight away, along with any comment on its
 line. If you change your mind, <b>◀ Back</b> to it and <b>✓ Accept</b> puts it back, at the end of
 the file and without the comment.</li>
 </ul>
