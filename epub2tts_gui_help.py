@@ -332,7 +332,10 @@ their names.</p>
 <p class="tip">Copying from Show Phonemes is the surest way to get symbols the model knows. If an
 entry uses a symbol it doesn't know, the Console warns you and that symbol is skipped. Two common
 keyboard lookalikes are fixed for you: a plain <code>g</code> becomes <code>ɡ</code>, and an
-apostrophe <code>'</code> becomes the stress mark <code>ˈ</code>.</p>
+apostrophe <code>'</code> becomes the stress mark <code>ˈ</code>. Stress marks are also moved to
+just before their vowel, the way the model learned them: most dictionaries write Goldbach as
+<code>/ˈɡoʊldbɑːx/</code>, which the model would read as "a-Goldbach", so it's read as
+<code>/ɡˈoʊldbɑːx/</code>.</p>
 
 <h2 id="cleanup"><a name="cleanup"></a>Automatic text clean-up</h2>
 <p>Book text is full of things that read badly aloud. When an EPUB is extracted, the text is

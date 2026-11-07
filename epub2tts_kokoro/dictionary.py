@@ -95,12 +95,22 @@ NEW_DICTIONARY = """\
 # Keyboard lookalikes the model doesn't know -> the IPA symbols they're meant to be
 _PHONEME_LOOKALIKES = str.maketrans({"g": "ɡ", "'": "ˈ", "’": "ˈ"})
 
+# Dictionaries put a stress mark at the start of the syllable (/ˈɡoʊldbɑːx/), but Kokoro learned
+# it from espeak, which puts it just before the vowel (ɡˈoʊldbɑːx). Before a consonant the model
+# says it as an extra "uh" sound ("a-Goldbach"), so move each mark up to its vowel.
+_VOWELS = "aeiouyæɐɑɒɔəɚɛɜɝɪɨʊʌøœɤɯɵɘɞʏᵻAIOQWY"
+_EARLY_STRESS = re.compile(f"([ˈˌ])([^{_VOWELS}ˈˌ\\s]+)(?=[{_VOWELS}])")
+
+
+def _fix_phonemes(ps: str) -> str:
+    return _EARLY_STRESS.sub(r"\2\1", ps.translate(_PHONEME_LOOKALIKES))
+
 
 class Pronouncer:
     """Applies a pronunciation dictionary: respellings as text, phoneme entries as segments."""
 
     def __init__(self, entries: dict[str, str]):
-        self.phonemes = {k: v[1:-1].strip().translate(_PHONEME_LOOKALIKES) for k, v in entries.items()
+        self.phonemes = {k: _fix_phonemes(v[1:-1].strip()) for k, v in entries.items()
                          if len(v) > 2 and v[0] == v[-1] == "/"}
         self.respellings = {k: v for k, v in entries.items() if k not in self.phonemes}
         self._respell_re = self._pattern(self.respellings)
